@@ -1,0 +1,67 @@
+export type MuseumSource = "aic" | "cma" | "met" | "wikimedia";
+
+export interface ArtworkSummary {
+  id: string; // e.g. "aic:27992"
+  source: MuseumSource;
+  sourceId: string;
+  title: string;
+  artist: string;
+  date: string;
+  museum: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  aspectRatio: number; // width / height
+  medium?: string;
+  externalUrl?: string;
+}
+
+export type ChannelId = "melody" | "harmony" | "strings" | "rhythm" | "ambient";
+
+export type MusicalScale =
+  | "auto"
+  | "major"
+  | "minor"
+  | "pentatonic"
+  | "dorian"
+  | "chromatic";
+
+export type InstrumentPreset =
+  | "piano"
+  | "harp"
+  | "marimba"
+  | "rhodes"
+  | "strings"
+  | "percussion"
+  | "pad";
+
+export interface HslRange {
+  hueMin: number; // 0-360
+  hueMax: number; // 0-360
+  satMin: number; // 0-100
+  satMax: number; // 0-100
+  lightMin: number; // 0-100
+  lightMax: number; // 0-100
+}
+
+export interface ChannelConfig {
+  id: ChannelId;
+  label: string;
+  subtitle: string;
+  color: string;
+  gain: number; // 0 to 1.2
+  pan: number; // -1 to 1
+  mute: boolean;
+  solo: boolean;
+  filterFreq: number; // 200 to 16000 Hz
+  instrument: InstrumentPreset;
+  hsl: HslRange;
+}
+
+export interface MixState {
+  bpm: number; // 50 to 140
+  scale: MusicalScale;
+  transpose: number; // -12 to +12 semitones
+  reverb: number; // 0 to 1
+  delay: number; // 0 to 0.7
+  channels: Record<ChannelId, ChannelConfig>;
+}
