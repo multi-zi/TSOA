@@ -45,19 +45,19 @@ export function AbletonConsole({
   activeScale,
 }: AbletonConsoleProps) {
   const [open, setOpen] = useState(false);
-  const [meters, setMeters] = useState<Record<ChannelId, number>>({
-    melody: 0,
-    harmony: 0,
-    strings: 0,
-    rhythm: 0,
-    ambient: 0,
-  });
+  const meterRefs = React.useRef<Partial<Record<ChannelId, HTMLDivElement | null>>>({});
 
   useEffect(() => {
     if (!open) return;
     let raf = 0;
     const tick = () => {
-      setMeters(audioEngine.getMeterLevels());
+      const levels = audioEngine.getMeterLevels();
+      for (const id of CHANNEL_ORDER) {
+        const el = meterRefs.current[id];
+        if (el) {
+          el.style.width = `${Math.round((levels[id] || 0) * 100)}%`;
+        }
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -236,7 +236,6 @@ export function AbletonConsole({
         <div className="grid grid-cols-5 gap-2.5 overflow-x-auto px-4 py-3.5">
           {CHANNEL_ORDER.map((id) => {
             const ch = mix.channels[id];
-            const meterVal = meters[id] || 0;
             const isPreviewing = previewChannel === id;
 
             return (
@@ -343,9 +342,12 @@ export function AbletonConsole({
                   {/* VU Meter */}
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-900">
                     <div
-                      className="h-full transition-all duration-75"
+                      ref={(el) => {
+                        meterRefs.current[id] = el;
+                      }}
+                      className="h-full"
                       style={{
-                        width: `${Math.round(meterVal * 100)}%`,
+                        width: "0%",
                         backgroundColor: ch.color,
                       }}
                     />

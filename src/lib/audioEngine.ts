@@ -15,7 +15,7 @@ class SynesthesiaAudioEngine {
   private initialized = false;
   private isLightMode = false;
   private masterLimiter: Tone.Limiter | null = null;
-  private reverb: Tone.Reverb | null = null;
+  private reverb: Tone.Freeverb | null = null;
   private delay: Tone.FeedbackDelay | null = null;
   private reverbGain: Tone.Gain | null = null;
   private delayGain: Tone.Gain | null = null;
@@ -30,49 +30,69 @@ class SynesthesiaAudioEngine {
   private stringsSynth: Tone.PolySynth | null = null;
   private ambientSynth: Tone.PolySynth | null = null;
   private kickSynth: Tone.MembraneSynth | null = null;
-  private hatSynth: Tone.MetalSynth | null = null;
+  private hatSynth: Tone.NoiseSynth | null = null;
   private shakerSynth: Tone.NoiseSynth | null = null;
 
-  private sequence: Tone.Sequence | null = null;
+  private loop: Tone.Loop | null = null;
   private currentScore: CompiledScore | null = null;
   private currentMix: MixState | null = null;
-  private onStepCallback: ((step: number, event: StepEvent) => void) | null = null;
+  private stepCursor = 0;
+  private isPlayingState = false;
+  private onStepCallback: ((step: number, event: StepEvent) => void) | null =
+    null;
 
   async unlock(): Promise<void> {
     await Tone.start();
+    const ctx = Tone.getContext().rawContext;
+    if (ctx && ctx.state === "suspended" && "resume" in ctx) {
+      await (ctx as AudioContext).resume();
+    }
   }
 
   async init(lightMode: boolean, mix: MixState): Promise<void> {
     this.isLightMode = lightMode;
     this.currentMix = mix;
 
+    await this.unlock();
+
     if (this.initialized) {
       this.applyMixState(mix);
       return;
     }
 
-    await Tone.start();
-
-    this.masterLimiter = new Tone.Limiter(-1.5).toDestination();
+    this.masterLimiter = new Tone.Limiter(-1).toDestination();
 
     if (!lightMode) {
-      this.reverb = new Tone.Reverb({ decay: 3.4, wet: 1 });
-      this.reverbGain = new Tone.Gain(mix.reverb).connect(this.masterLimiter);
+      // Freeverb is synchronous (no async impulse response delay)
+      this.reverb = new Tone.Freeverb({ roomSize: 0.78, dampening: 3200 });
+      this.reverbGain = new Tone.Gain(mix.reverb * 0.65).connect(
+        this.masterLimiter
+      );
       this.reverb.connect(this.reverbGain);
 
       this.delay = new Tone.FeedbackDelay({
         delayTime: "8n.",
-        feedback: 0.32,
+        feedback: 0.28,
         wet: 1,
       });
-      this.delayGain = new Tone.Gain(mix.delay).connect(this.masterLimiter);
+      this.delayGain = new Tone.Gain(mix.delay * 0.5).connect(
+        this.masterLimiter
+      );
       this.delay.connect(this.delayGain);
     }
 
-    const ids: ChannelId[] = ["melody", "harmony", "strings", "rhythm", "ambient"];
+    const ids: ChannelId[] = [
+      "melody",
+      "harmony",
+      "strings",
+      "rhythm",
+      "ambient",
+    ];
     for (const id of ids) {
       const cfg = mix.channels[id];
-      const gain = new Tone.Gain(cfg.mute ? 0 : cfg.gain).connect(this.masterLimiter);
+      const gain = new Tone.Gain(cfg.mute ? 0 : cfg.gain).connect(
+        this.masterLimiter
+      );
       if (this.reverb && id !== "rhythm") {
         gain.connect(this.reverb);
       }
@@ -80,7 +100,9 @@ class SynesthesiaAudioEngine {
         gain.connect(this.delay);
       }
       const panner = new Tone.Panner(cfg.pan).connect(gain);
-      const filter = new Tone.Filter(cfg.filterFreq, "lowpass").connect(panner);
+      const filter = new Tone.Filter(cfg.filterFreq, "lowpass").connect(
+        panner
+      );
       const meter = lightMode ? null : new Tone.Meter({ smoothing: 0.75 });
       if (meter) {
         gain.connect(meter);
@@ -88,70 +110,69 @@ class SynesthesiaAudioEngine {
       this.channelNodes[id] = { gain, panner, filter, meter };
     }
 
-    // Real Salamander Grand Piano samples (lightweight subset, auto-pitched by Tone.Sampler)
-    this.pianoSampler = new Tone.Sampler({
-      urls: {
-        A0: "A0.mp3",
-        C2: "C2.mp3",
-        "D#3": "Ds3.mp3",
-        "F#4": "Fs4.mp3",
-        A5: "A5.mp3",
-        C7: "C7.mp3",
-      },
-      release: 1.4,
-      baseUrl: "https://tonejs.github.io/audio/salamander/",
-      onload: () => {
-        this.samplerReady = true;
-      },
-      onerror: () => {
-        this.samplerReady = false;
-      },
-    }).connect(this.channelNodes.melody!.filter);
-
-    // Fallback & alternative timbres
+    // Primary reliable PolySynths (play immediately with zero network wait)
     this.melodySynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "triangle" },
-      envelope: { attack: 0.02, decay: 0.35, sustain: 0.25, release: 1.1 },
+      envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 1.0 },
     }).connect(this.channelNodes.melody!.filter);
 
-    this.harmonySynth = new Tone.PolySynth(Tone.FMSynth, {
-      harmonicity: 2,
-      modulationIndex: 1.8,
-      envelope: { attack: 0.06, decay: 0.5, sustain: 0.45, release: 1.4 },
+    this.harmonySynth = new Tone.PolySynth(Tone.Synth, {
+      oscillator: { type: "sine" },
+      envelope: { attack: 0.08, decay: 0.5, sustain: 0.45, release: 1.4 },
     }).connect(this.channelNodes.harmony!.filter);
 
-    this.stringsSynth = new Tone.PolySynth(Tone.AMSynth, {
-      harmonicity: 1.5,
+    this.stringsSynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "sawtooth" },
-      envelope: { attack: 0.65, decay: 0.4, sustain: 0.85, release: 1.8 },
+      envelope: { attack: 0.55, decay: 0.4, sustain: 0.75, release: 1.6 },
     }).connect(this.channelNodes.strings!.filter);
 
     this.ambientSynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "sine" },
-      envelope: { attack: 1.1, decay: 0.8, sustain: 0.9, release: 2.6 },
+      envelope: { attack: 0.9, decay: 0.8, sustain: 0.85, release: 2.2 },
     }).connect(this.channelNodes.ambient!.filter);
 
     this.kickSynth = new Tone.MembraneSynth({
       pitchDecay: 0.04,
       octaves: 4,
       oscillator: { type: "sine" },
-      envelope: { attack: 0.004, decay: 0.22, sustain: 0.01, release: 0.3 },
+      envelope: { attack: 0.004, decay: 0.2, sustain: 0.01, release: 0.25 },
     }).connect(this.channelNodes.rhythm!.filter);
 
-    this.hatSynth = new Tone.MetalSynth({
-      envelope: { attack: 0.002, decay: 0.06, release: 0.03 },
-      harmonicity: 5.1,
-      modulationIndex: 28,
-      resonance: 3800,
-      octaves: 1.2,
+    this.hatSynth = new Tone.NoiseSynth({
+      noise: { type: "pink" },
+      envelope: { attack: 0.002, decay: 0.05, sustain: 0 },
     }).connect(this.channelNodes.rhythm!.filter);
-    this.hatSynth.volume.value = -14;
+    this.hatSynth.volume.value = -10;
 
     this.shakerSynth = new Tone.NoiseSynth({
       noise: { type: "white" },
-      envelope: { attack: 0.005, decay: 0.05, sustain: 0 },
+      envelope: { attack: 0.005, decay: 0.04, sustain: 0 },
     }).connect(this.channelNodes.rhythm!.filter);
-    this.shakerSynth.volume.value = -18;
+    this.shakerSynth.volume.value = -14;
+
+    // Optional real Salamander Piano samples loaded in background
+    try {
+      this.pianoSampler = new Tone.Sampler({
+        urls: {
+          A0: "A0.mp3",
+          C2: "C2.mp3",
+          "D#3": "Ds3.mp3",
+          "F#4": "Fs4.mp3",
+          A5: "A5.mp3",
+          C7: "C7.mp3",
+        },
+        release: 1.4,
+        baseUrl: "https://tonejs.github.io/audio/salamander/",
+        onload: () => {
+          this.samplerReady = true;
+        },
+        onerror: () => {
+          this.samplerReady = false;
+        },
+      }).connect(this.channelNodes.melody!.filter);
+    } catch {
+      this.samplerReady = false;
+    }
 
     this.initialized = true;
     this.applyMixState(mix);
@@ -161,13 +182,13 @@ class SynesthesiaAudioEngine {
     this.currentMix = mix;
     if (!this.initialized) return;
 
-    Tone.getTransport().bpm.rampTo(mix.bpm, 0.15);
+    Tone.getTransport().bpm.rampTo(mix.bpm, 0.1);
 
     if (this.reverbGain) {
-      this.reverbGain.gain.rampTo(mix.reverb, 0.1);
+      this.reverbGain.gain.rampTo(mix.reverb * 0.65, 0.1);
     }
     if (this.delayGain) {
-      this.delayGain.gain.rampTo(mix.delay, 0.1);
+      this.delayGain.gain.rampTo(mix.delay * 0.5, 0.1);
     }
 
     const anySolo = Object.values(mix.channels).some((c) => c.solo);
@@ -178,39 +199,46 @@ class SynesthesiaAudioEngine {
       if (!nodes) continue;
 
       const audible = anySolo ? cfg.solo : !cfg.mute;
-      nodes.gain.gain.rampTo(audible ? cfg.gain : 0, 0.06);
-      nodes.panner.pan.rampTo(cfg.pan, 0.06);
+      nodes.gain.gain.rampTo(audible ? cfg.gain : 0, 0.05);
+      nodes.panner.pan.rampTo(cfg.pan, 0.05);
       nodes.filter.frequency.rampTo(cfg.filterFreq, 0.08);
     }
   }
 
-  setScore(score: CompiledScore, onStep: (step: number, event: StepEvent) => void): void {
+  setScore(
+    score: CompiledScore,
+    onStep: (step: number, event: StepEvent) => void
+  ): void {
     this.currentScore = score;
     this.onStepCallback = onStep;
+  }
 
-    if (this.sequence) {
-      this.sequence.dispose();
-      this.sequence = null;
+  seekToStep(stepIndex: number): void {
+    if (!this.currentScore || this.currentScore.steps.length === 0) return;
+    const total = this.currentScore.steps.length;
+    this.stepCursor = Math.max(0, Math.min(total - 1, Math.floor(stepIndex)));
+    const event = this.currentScore.steps[this.stepCursor];
+    if (event) {
+      this.onStepCallback?.(this.stepCursor, event);
     }
+  }
 
-    if (!this.initialized || score.steps.length === 0) return;
+  private ensureLoop(): void {
+    if (this.loop) return;
+    this.loop = new Tone.Loop((time) => {
+      const score = this.currentScore;
+      if (!score || score.steps.length === 0) return;
 
-    const indices = score.steps.map((_, i) => i);
-    this.sequence = new Tone.Sequence(
-      (time, stepIdx) => {
-        const event = this.currentScore?.steps[stepIdx];
-        if (!event) return;
-
+      const idx = this.stepCursor % score.steps.length;
+      const event = score.steps[idx];
+      if (event) {
         this.triggerStep(event, time);
-
         Tone.getDraw().schedule(() => {
-          this.onStepCallback?.(stepIdx, event);
+          this.onStepCallback?.(idx, event);
         }, time);
-      },
-      indices,
-      "8n"
-    );
-    this.sequence.loop = true;
+      }
+      this.stepCursor = (idx + 1) % score.steps.length;
+    }, "8n");
   }
 
   private triggerStep(event: StepEvent, time: number): void {
@@ -232,7 +260,7 @@ class SynesthesiaAudioEngine {
           event.melody.note,
           "8n",
           time,
-          event.melody.velocity * 0.7
+          event.melody.velocity * 0.75
         );
       }
     }
@@ -242,7 +270,7 @@ class SynesthesiaAudioEngine {
         event.harmony.notes,
         "2n",
         time,
-        event.harmony.velocity * 0.45
+        event.harmony.velocity * 0.4
       );
     }
 
@@ -251,19 +279,32 @@ class SynesthesiaAudioEngine {
         event.strings.notes,
         "1n",
         time,
-        event.strings.velocity * 0.35
+        event.strings.velocity * 0.28
       );
     }
 
     if (event.rhythm) {
       if (event.rhythm.kick && this.kickSynth) {
-        this.kickSynth.triggerAttackRelease("C1", "8n", time, event.rhythm.velocity * 0.7);
+        this.kickSynth.triggerAttackRelease(
+          "C1",
+          "8n",
+          time,
+          event.rhythm.velocity * 0.65
+        );
       }
       if (event.rhythm.hat && this.hatSynth) {
-        this.hatSynth.triggerAttackRelease("16n", time, event.rhythm.velocity * 0.4);
+        this.hatSynth.triggerAttackRelease(
+          "16n",
+          time,
+          event.rhythm.velocity * 0.35
+        );
       }
       if (event.rhythm.shaker && this.shakerSynth) {
-        this.shakerSynth.triggerAttackRelease("32n", time, event.rhythm.velocity * 0.35);
+        this.shakerSynth.triggerAttackRelease(
+          "32n",
+          time,
+          event.rhythm.velocity * 0.3
+        );
       }
     }
 
@@ -272,7 +313,7 @@ class SynesthesiaAudioEngine {
         event.ambient.notes,
         "1m",
         time,
-        event.ambient.velocity * 0.3
+        event.ambient.velocity * 0.25
       );
     }
   }
@@ -292,31 +333,43 @@ class SynesthesiaAudioEngine {
     } else {
       this.melodySynth.set({
         oscillator: { type: "triangle" },
-        envelope: { attack: 0.02, decay: 0.35, sustain: 0.25, release: 1.0 },
+        envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 1.0 },
       });
     }
   }
 
-  play(): void {
+  async play(): Promise<void> {
     if (!this.initialized) return;
+    await this.unlock();
+    this.ensureLoop();
     const transport = Tone.getTransport();
-    if (this.sequence && this.sequence.state !== "started") {
-      this.sequence.start(0);
+    if (this.loop && this.loop.state !== "started") {
+      this.loop.start(0);
     }
     if (transport.state !== "started") {
-      transport.start();
+      transport.start("+0.02");
     }
+    this.isPlayingState = true;
   }
 
   pause(): void {
+    if (!this.initialized) return;
     Tone.getTransport().pause();
+    this.isPlayingState = false;
   }
 
   stop(): void {
+    if (!this.initialized) return;
     Tone.getTransport().stop();
-    if (this.sequence) {
-      this.sequence.stop();
+    if (this.loop) {
+      this.loop.stop();
     }
+    this.stepCursor = 0;
+    this.isPlayingState = false;
+  }
+
+  getIsPlaying(): boolean {
+    return this.isPlayingState;
   }
 
   playTouchNote(note: string, velocity = 0.7): void {
@@ -324,7 +377,12 @@ class SynesthesiaAudioEngine {
     if (this.samplerReady && this.pianoSampler) {
       this.pianoSampler.triggerAttackRelease(note, "4n", undefined, velocity);
     } else if (this.melodySynth) {
-      this.melodySynth.triggerAttackRelease(note, "4n", undefined, velocity * 0.7);
+      this.melodySynth.triggerAttackRelease(
+        note,
+        "4n",
+        undefined,
+        velocity * 0.75
+      );
     }
   }
 
@@ -342,16 +400,9 @@ class SynesthesiaAudioEngine {
       if (!meter) continue;
       const db = meter.getValue();
       const val = Array.isArray(db) ? db[0] : db;
-      // Convert -60..0 dB to 0..1
       levels[id] = Math.max(0, Math.min(1, (val + 60) / 60));
     }
     return levels;
-  }
-
-  dispose(): void {
-    this.stop();
-    this.sequence?.dispose();
-    this.sequence = null;
   }
 }
 

@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TSOA — Sinestesia | Da Immagine a Spartito Musicale",
+  title: "TSOA — Art & Synesthesia | Da Immagine a Spartito Musicale",
   description:
-    "Trasforma i capolavori dei musei in musica attraverso i loro colori. Esplora opere CC0 e modella il suono in tempo reale.",
+    "Esplora capolavori in pubblico dominio e ascolta la musica generata dai loro colori.",
 };
 
 export default function RootLayout({
@@ -27,9 +27,9 @@ export default function RootLayout({
   return (
     <html
       lang="it"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-[#09090b] text-zinc-100 font-sans selection:bg-amber-400/30 selection:text-white">
+      <body className="min-h-full bg-white text-[#202124] font-sans selection:bg-blue-500/20">
         <AudioOnboardingProvider>{children}</AudioOnboardingProvider>
       </body>
     </html>

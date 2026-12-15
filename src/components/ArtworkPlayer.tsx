@@ -7,11 +7,12 @@ import {
   ArrowLeft,
   Play,
   Pause,
-  Square,
+  RotateCcw,
   Share2,
   Check,
   Loader2,
-  Volume2,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { ArtworkSummary, ChannelId, MixState } from "@/types/artwork";
 import {
@@ -34,21 +35,29 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const searchParams = useSearchParams();
   const mixParam = searchParams.get("mix");
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const seekRef = useRef<HTMLInputElement | null>(null);
+  const stepTextRef = useRef<HTMLSpanElement | null>(null);
+
+  // Refs for 60fps animation with zero React re-renders
+  const currentStepRef = useRef(0);
+  const activeEventRef = useRef<StepEvent | null>(null);
+  const isPlayingRef = useRef(false);
+  const previewChannelRef = useRef<ChannelId | null>(null);
 
   const [grid, setGrid] = useState<PixelGrid | null>(null);
   const [mix, setMix] = useState<MixState>(() => {
     return decodeMixFromParam(mixParam) || createDefaultMixState(84);
   });
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentStep, setCurrentStep] = useState(0);
-  const [activeEvent, setActiveEvent] = useState<StepEvent | null>(null);
   const [previewChannel, setPreviewChannel] = useState<ChannelId | null>(null);
   const [imageReady, setImageReady] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isSmartphone, setIsSmartphone] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const proxiedUrl = useMemo(
     () => `/api/image-proxy?url=${encodeURIComponent(artwork.imageUrl)}`,
@@ -56,11 +65,22 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   );
 
   useEffect(() => {
+    previewChannelRef.current = previewChannel;
+  }, [previewChannel]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
     const check = () => setIsSmartphone(window.innerWidth < 768);
     check();
     window.addEventListener("resize", check);
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
     return () => {
       window.removeEventListener("resize", check);
+      document.removeEventListener("fullscreenchange", onFs);
       audioEngine.stop();
     };
   }, []);
@@ -70,15 +90,25 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     return compileScore(grid, mix);
   }, [grid, mix]);
 
-  // Sync score & mix with Tone.js engine
+  const handleStepFromAudio = useCallback(
+    (step: number, event: StepEvent) => {
+      currentStepRef.current = step;
+      activeEventRef.current = event;
+      if (seekRef.current) {
+        seekRef.current.value = String(step);
+      }
+      if (stepTextRef.current && grid) {
+        stepTextRef.current.textContent = `${step + 1}/${grid.cols}`;
+      }
+    },
+    [grid]
+  );
+
   useEffect(() => {
     if (!score) return;
     audioEngine.applyMixState(mix);
-    audioEngine.setScore(score, (step, event) => {
-      setCurrentStep(step);
-      setActiveEvent(event);
-    });
-  }, [score, mix]);
+    audioEngine.setScore(score, handleStepFromAudio);
+  }, [score, mix, handleStepFromAudio]);
 
   const handleImageLoad = useCallback(() => {
     const img = imgRef.current;
@@ -98,29 +128,51 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const handleTogglePlay = async () => {
     if (!score) return;
     await audioEngine.init(isSmartphone, mix);
-    audioEngine.setScore(score, (step, event) => {
-      setCurrentStep(step);
-      setActiveEvent(event);
-    });
+    audioEngine.setScore(score, handleStepFromAudio);
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
     } else {
-      audioEngine.play();
+      await audioEngine.play();
       setIsPlaying(true);
     }
   };
 
-  const handleStop = () => {
+  const handleRewind = () => {
     audioEngine.stop();
+    currentStepRef.current = 0;
+    activeEventRef.current = null;
+    if (seekRef.current) seekRef.current.value = "0";
+    if (stepTextRef.current && grid) {
+      stepTextRef.current.textContent = `1/${grid.cols}`;
+    }
     setIsPlaying(false);
-    setCurrentStep(0);
-    setActiveEvent(null);
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextStep = Number(e.target.value);
+    currentStepRef.current = nextStep;
+    audioEngine.seekToStep(nextStep);
+    if (stepTextRef.current && grid) {
+      stepTextRef.current.textContent = `${nextStep + 1}/${grid.cols}`;
+    }
   };
 
   const handleResetMix = () => {
     if (!grid) return;
     setMix(createDefaultMixState(grid.suggestedBpm));
+  };
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && containerRef.current) {
+        await containerRef.current.requestFullscreen();
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore if fullscreen is blocked
+    }
   };
 
   const handleShare = async () => {
@@ -135,7 +187,6 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     }
   };
 
-  // Interactive tap/click on the painting to play a live note from that pixel
   const handleCanvasInteract = async (
     e: React.PointerEvent<HTMLCanvasElement>
   ) => {
@@ -152,214 +203,247 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const { semitone, octaveBoost } = hueToSemitone(px.h);
     const octave = (px.l < 40 ? 3 : px.l > 68 ? 5 : 4) + octaveBoost;
     const note = `${NOTE_NAMES[(semitone + mix.transpose + 12) % 12]}${octave}`;
-    audioEngine.playTouchNote(note, Math.max(0.3, px.s / 100));
+    audioEngine.playTouchNote(note, Math.max(0.35, px.s / 100));
   };
 
-  // Render visual overlay (Playhead + active synesthetic pulses + HSL preview mask)
+  // Silky 60fps Canvas render loop decoupled from React state
   useEffect(() => {
-    const canvas = overlayRef.current;
-    if (!canvas || !grid) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!grid) return;
+    let raf = 0;
 
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+    const renderFrame = () => {
+      const canvas = overlayRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.clearRect(0, 0, w, h);
 
-    // 1. Live HSL Mask Preview when hovering/adjusting sliders in Ableton Console
-    if (previewChannel) {
-      const range = mix.channels[previewChannel].hsl;
-      const cellW = w / grid.cols;
-      const cellH = h / grid.rows;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
-      for (let y = 0; y < grid.rows; y++) {
-        for (let x = 0; x < grid.cols; x++) {
-          const px = grid.pixels[y * grid.cols + x];
-          if (matchesHsl(px, range)) {
-            ctx.fillRect(x * cellW, y * cellH, cellW + 0.5, cellH + 0.5);
+          const prevCh = previewChannelRef.current;
+          if (prevCh) {
+            const range = mix.channels[prevCh].hsl;
+            const cellW = w / grid.cols;
+            const cellH = h / grid.rows;
+            ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+            for (let y = 0; y < grid.rows; y++) {
+              for (let x = 0; x < grid.cols; x++) {
+                const px = grid.pixels[y * grid.cols + x];
+                if (matchesHsl(px, range)) {
+                  ctx.fillRect(x * cellW, y * cellH, cellW + 0.5, cellH + 0.5);
+                }
+              }
+            }
+          }
+
+          const step = currentStepRef.current;
+          const playX = ((step + 0.5) / grid.cols) * w;
+          if (isPlayingRef.current || step > 0) {
+            const grad = ctx.createLinearGradient(playX - 20, 0, playX + 20, 0);
+            grad.addColorStop(0, "rgba(255,255,255,0)");
+            grad.addColorStop(0.5, "rgba(255,255,255,0.22)");
+            grad.addColorStop(1, "rgba(255,255,255,0)");
+            ctx.fillStyle = grad;
+            ctx.fillRect(playX - 20, 0, 40, h);
+
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(playX, 0);
+            ctx.lineTo(playX, h);
+            ctx.stroke();
+          }
+
+          const ev = activeEventRef.current;
+          if (ev) {
+            for (const pt of ev.activePoints) {
+              const py = pt.yNorm * h;
+              const radius = 5 + pt.intensity * 15;
+              ctx.beginPath();
+              ctx.arc(playX, py, radius, 0, Math.PI * 2);
+              ctx.fillStyle = pt.color;
+              ctx.globalAlpha = 0.55;
+              ctx.fill();
+
+              ctx.beginPath();
+              ctx.arc(playX, py, radius * 0.42, 0, Math.PI * 2);
+              ctx.fillStyle = "#ffffff";
+              ctx.globalAlpha = 0.92;
+              ctx.fill();
+              ctx.globalAlpha = 1;
+            }
           }
         }
       }
-    }
+      raf = requestAnimationFrame(renderFrame);
+    };
 
-    // 2. Playhead line
-    const playX = ((currentStep + 0.5) / grid.cols) * w;
-    if (isPlaying || currentStep > 0) {
-      const grad = ctx.createLinearGradient(playX - 18, 0, playX + 18, 0);
-      grad.addColorStop(0, "rgba(255,255,255,0)");
-      grad.addColorStop(0.5, "rgba(255,255,255,0.22)");
-      grad.addColorStop(1, "rgba(255,255,255,0)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(playX - 18, 0, 36, h);
-
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(playX, 0);
-      ctx.lineTo(playX, h);
-      ctx.stroke();
-    }
-
-    // 3. Active synesthetic nodes
-    if (activeEvent) {
-      for (const pt of activeEvent.activePoints) {
-        const py = pt.yNorm * h;
-        const radius = 6 + pt.intensity * 16;
-        ctx.beginPath();
-        ctx.arc(playX, py, radius, 0, Math.PI * 2);
-        ctx.fillStyle = pt.color;
-        ctx.globalAlpha = 0.55;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(playX, py, radius * 0.45, 0, Math.PI * 2);
-        ctx.fillStyle = "#ffffff";
-        ctx.globalAlpha = 0.9;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      }
-    }
-  }, [grid, currentStep, isPlaying, activeEvent, previewChannel, mix]);
+    raf = requestAnimationFrame(renderFrame);
+    return () => cancelAnimationFrame(raf);
+  }, [grid, mix]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#09090b] text-zinc-100">
-      {/* Top Bar */}
-      <header className="flex items-center justify-between border-b border-white/8 px-4 py-3 sm:px-6">
+    <div
+      ref={containerRef}
+      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#121212] text-white select-none"
+    >
+      {/* Floating Minimal Top Bar (Google Arts & Culture Viewing Room style) */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/30 to-transparent px-4 py-4 sm:px-7">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-white/8 hover:text-white"
+          className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-black/50 px-3.5 py-2 text-xs font-medium text-zinc-100 backdrop-blur-md transition hover:bg-black/80"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Galleria</span>
+          <span className="hidden sm:inline">Galleria</span>
         </Link>
 
-        <div className="mx-3 min-w-0 flex-1 text-center">
-          <h1 className="truncate text-sm font-medium text-white">
+        <div className="mx-4 min-w-0 max-w-xl text-center">
+          <h1 className="truncate text-sm font-medium tracking-tight text-white drop-shadow sm:text-base">
             {artwork.title}
           </h1>
-          <p className="truncate text-xs text-zinc-400">
+          <p className="truncate text-[11px] text-zinc-300/90 drop-shadow sm:text-xs">
             {artwork.artist}
-            {artwork.date ? ` · ${artwork.date}` : ""} · {artwork.museum}
+            {artwork.date ? `, ${artwork.date}` : ""} — {artwork.museum}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleShare}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-white/12 cursor-pointer"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Link copiato!</span>
-            </>
-          ) : (
-            <>
-              <Share2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Condividi</span>
-            </>
-          )}
-        </button>
+        <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            title="Schermo intero"
+            className="hidden h-9 w-9 items-center justify-center rounded-full bg-black/50 text-zinc-200 backdrop-blur-md transition hover:bg-black/80 sm:inline-flex cursor-pointer"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-4 w-4" />
+            ) : (
+              <Maximize2 className="h-4 w-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShare}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 shadow-lg transition hover:bg-zinc-200 cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Copiato</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Condividi</span>
+              </>
+            )}
+          </button>
+        </div>
       </header>
 
-      {/* Center Stage: Artwork + Overlay Canvas */}
-      <main className="flex flex-1 flex-col items-center justify-center px-4 py-5 sm:px-8">
-        <div className="relative flex max-h-[68vh] w-full max-w-5xl items-center justify-center">
-          {!imageReady && !imageError && (
-            <div className="flex h-72 w-full max-w-xl flex-col items-center justify-center gap-3 rounded-2xl border border-white/10 bg-white/5">
-              <Loader2 className="h-6 w-6 animate-spin text-zinc-400" />
-              <span className="text-xs text-zinc-400">
-                Analisi cromatica dell&apos;opera in corso...
-              </span>
-            </div>
-          )}
-
-          {imageError && (
-            <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center text-sm text-rose-200">
-              Impossibile caricare l&apos;immagine dal museo. Prova un&apos;altra opera dalla galleria.
-            </div>
-          )}
-
-          <div
-            className={`relative overflow-hidden rounded-xl shadow-[0_25px_80px_rgba(0,0,0,0.85)] ring-1 ring-white/10 ${
-              imageReady ? "block" : "hidden"
-            }`}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={imgRef}
-              src={proxiedUrl}
-              alt={artwork.title}
-              crossOrigin="anonymous"
-              onLoad={handleImageLoad}
-              onError={() => setImageError(true)}
-              className="max-h-[64vh] w-auto max-w-full select-none object-contain"
-            />
-            <canvas
-              ref={overlayRef}
-              width={640}
-              height={420}
-              onPointerDown={handleCanvasInteract}
-              className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
-              title="Tocca o clicca sul quadro per suonare quel colore"
-            />
+      {/* Fullscreen Artwork Stage */}
+      <main className="relative flex h-full w-full items-center justify-center p-2 sm:p-6">
+        {!imageReady && !imageError && (
+          <div className="flex flex-col items-center gap-3 text-zinc-400">
+            <Loader2 className="h-7 w-7 animate-spin" />
+            <span className="text-xs tracking-wide">
+              Caricamento opera e lettura cromatica...
+            </span>
           </div>
-        </div>
+        )}
 
-        {/* Minimal Transport Controls */}
-        <div className="mt-6 flex w-full max-w-xl flex-col items-center gap-3">
-          <div className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[#121217] px-4 py-2.5 shadow-xl">
-            <button
-              type="button"
-              onClick={handleTogglePlay}
-              disabled={!imageReady}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-40 cursor-pointer"
-              aria-label={isPlaying ? "Pausa" : "Riproduci"}
-            >
-              {isPlaying ? (
-                <Pause className="h-4 w-4 fill-current" />
-              ) : (
-                <Play className="ml-0.5 h-4 w-4 fill-current" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleStop}
-              disabled={!imageReady}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40 cursor-pointer"
-              aria-label="Stop"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" />
-            </button>
-
-            {/* Progress Bar */}
-            <div className="flex flex-1 flex-col gap-1">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-rose-400 via-amber-300 to-indigo-400 transition-all duration-100"
-                  style={{
-                    width: grid
-                      ? `${Math.round(((currentStep + 1) / grid.cols) * 100)}%`
-                      : "0%",
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="font-mono">
-                  {score
-                    ? `${score.rootNoteName} ${score.activeScale} · ${mix.bpm} BPM`
-                    : "Preparazione..."}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500">
-                  <Volume2 className="h-3 w-3" />
-                  {isSmartphone ? "Modalità Light" : "Tocca il quadro per suonare"}
-                </span>
-              </div>
+        {imageError && (
+          <div className="rounded-2xl bg-black/70 px-6 py-5 text-center text-sm text-zinc-300 backdrop-blur-md">
+            Impossibile caricare l&apos;immagine da questo museo.
+            <div className="mt-3">
+              <Link
+                href="/"
+                className="inline-block rounded-full bg-white px-4 py-1.5 text-xs font-medium text-zinc-900"
+              >
+                Torna alla galleria
+              </Link>
             </div>
           </div>
+        )}
+
+        <div
+          className={`relative flex max-h-full max-w-full items-center justify-center ${
+            imageReady ? "block" : "hidden"
+          }`}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={imgRef}
+            src={proxiedUrl}
+            alt={artwork.title}
+            crossOrigin="anonymous"
+            onLoad={handleImageLoad}
+            onError={() => setImageError(true)}
+            className="max-h-[calc(100dvh-24px)] max-w-[calc(100vw-16px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] sm:max-h-[calc(100dvh-48px)] sm:max-w-[calc(100vw-48px)]"
+          />
+          <canvas
+            ref={overlayRef}
+            width={800}
+            height={540}
+            onPointerDown={handleCanvasInteract}
+            className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
+          />
         </div>
       </main>
+
+      {/* Floating Bottom Scrubber Bar */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-4">
+        <div className="pointer-events-auto flex w-full max-w-lg items-center gap-3 rounded-full border border-white/15 bg-black/70 px-4 py-2.5 shadow-2xl backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            disabled={!imageReady}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-40 cursor-pointer"
+            aria-label={isPlaying ? "Pausa" : "Riproduci"}
+          >
+            {isPlaying ? (
+              <Pause className="h-4 w-4 fill-current" />
+            ) : (
+              <Play className="ml-0.5 h-4 w-4 fill-current" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRewind}
+            disabled={!imageReady}
+            title="Torna all'inizio"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+
+          {/* Draggable / Seekable Scrubber */}
+          <div className="flex flex-1 flex-col gap-0.5">
+            <input
+              ref={seekRef}
+              type="range"
+              min={0}
+              max={grid ? grid.cols - 1 : 95}
+              defaultValue={0}
+              disabled={!imageReady}
+              onChange={handleSeek}
+              aria-label="Posizione riproduzione"
+              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/25 accent-white"
+            />
+            <div className="flex items-center justify-between text-[10px] text-zinc-300">
+              <span className="font-mono">
+                {score
+                  ? `${score.rootNoteName} ${score.activeScale} · ${mix.bpm} BPM`
+                  : "Analisi..."}
+              </span>
+              <span ref={stepTextRef} className="font-mono text-zinc-400">
+                1/{grid?.cols ?? 96}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Collapsible Ableton Console (Tablet & Desktop only) */}
       {score && (
