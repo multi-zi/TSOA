@@ -114,7 +114,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const img = imgRef.current;
     if (!img) return;
     try {
-      const extracted = extractImageGrid(img, 64, 48);
+      const extracted = extractImageGrid(img, 128, 48);
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {

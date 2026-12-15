@@ -386,7 +386,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
   // Creates an expressive, song-like cadence rather than machine-gun beeps
   const MELODY_PHRASE_MASK = [1, 0, 1, 1, 0, 1, 0, 0];
 
-  // Precompute bar chords (every 8 columns = 1 bar)
+  // Build 4-note lush diatonic chords (root, 3rd, 5th, 7th) per 8-step bar
   const barSize = 8;
   const numBars = Math.ceil(grid.cols / barSize);
   const barChords: Array<{
@@ -418,7 +418,6 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       }
     }
 
-    // Pick bar chord degree from dominant color in that section, quantized to scale
     let domSemi = root;
     let maxW = -1;
     for (let s = 0; s < 12; s++) {
@@ -427,27 +426,28 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         domSemi = s;
       }
     }
-    // Always anchor bar 0 to tonic (root) so the song starts grounded
     const barRoot =
-      b === 0
+      b === 0 || b === numBars - 1
         ? root
         : quantizeSemitone((domSemi + mix.transpose + 12) % 12, root, activeScale);
 
-    // Build diatonic triad (root, 3rd in scale, 5th in scale)
     const relIdx = scaleIntervals.indexOf(((barRoot - root) % 12 + 12) % 12);
     const idx = relIdx >= 0 ? relIdx : 0;
     const thirdIv = scaleIntervals[(idx + 2) % scaleIntervals.length];
     const fifthIv = scaleIntervals[(idx + 4) % scaleIntervals.length];
+    const seventhIv = scaleIntervals[(idx + 6) % scaleIntervals.length];
 
     const thirdSemi = (root + thirdIv) % 12;
     const fifthSemi = (root + fifthIv) % 12;
+    const seventhSemi = (root + seventhIv) % 12;
 
     barChords.push({
       rootSemi: barRoot,
       chordNotes: [
         midiToNote(48 + barRoot),
-        midiToNote(48 + thirdSemi),
+        midiToNote(52 + thirdSemi),
         midiToNote(48 + fifthSemi),
+        midiToNote(60 + seventhSemi),
       ],
       bassNotes: [midiToNote(36 + barRoot), midiToNote(48 + fifthSemi)],
       color,
@@ -502,7 +502,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
 
     const event: StepEvent = { step: x, activePoints };
 
-    // 1. Melody: follow the phrasing mask + smooth melodic contour (avoid jarring jumps)
+    // 1. Melody: sustained piano-like notes with breathing phrasing
     if (bestMelodyPx && MELODY_PHRASE_MASK[stepInBar] === 1) {
       const { semitone, octaveBoost } = hueToSemitone(bestMelodyPx.h);
       const qSemi = quantizeSemitone(
@@ -513,21 +513,20 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const targetOctave = bestMelodyPx.l < 42 ? 4 : bestMelodyPx.l > 70 ? 5 : 4;
       let midi = (targetOctave + octaveBoost + 1) * 12 + qSemi;
 
-      // Smooth voice-leading: keep melody within ~7 semitones of previous note when possible
-      while (midi - lastMelodyMidi > 8) midi -= 12;
-      while (lastMelodyMidi - midi > 8) midi += 12;
+      while (midi - lastMelodyMidi > 7) midi -= 12;
+      while (lastMelodyMidi - midi > 7) midi += 12;
       midi = Math.max(55, Math.min(84, midi));
       lastMelodyMidi = midi;
 
       const note = midiToNote(midi);
-      const velocity = Math.min(0.85, Math.max(0.32, bestMelodyPx.s / 100));
+      const velocity = Math.min(0.8, Math.max(0.32, bestMelodyPx.s / 100));
       const color = `rgb(${bestMelodyPx.r},${bestMelodyPx.g},${bestMelodyPx.b})`;
       event.melody = {
         note,
         velocity,
         yNorm: bestMelodyY,
         color,
-        durationSec: stepInBar === 5 ? 0.65 : 0.35,
+        durationSec: stepInBar === 5 ? 2.1 : 1.35,
       };
       activePoints.push({
         channel: "melody",
@@ -537,12 +536,14 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       });
     }
 
-    // 2. Harmony: trigger warm chord on beat 1 (and gentle arpeggio/revoice on beat 5) of each bar
+    // 2. Harmony: rich 4-note chord on beat 1 and warm re-voicing on beat 5
     if (stepInBar === 0 || stepInBar === 4) {
       event.harmony = {
         notes:
-          stepInBar === 0 ? bar.chordNotes : [bar.chordNotes[1], bar.chordNotes[2]],
-        velocity: stepInBar === 0 ? 0.65 : 0.42,
+          stepInBar === 0
+            ? bar.chordNotes
+            : [bar.chordNotes[1], bar.chordNotes[2], bar.chordNotes[3]],
+        velocity: stepInBar === 0 ? 0.78 : 0.55,
         yNorm: bar.yNorm,
         color: bar.color,
       };
@@ -550,16 +551,16 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         channel: "harmony",
         yNorm: bar.yNorm,
         color: bar.color,
-        intensity: 0.55,
+        intensity: 0.65,
       });
     }
 
-    // 3. Strings (Blacks): warm bass/cello root on beat 1 of each bar when dark areas are present
+    // 3. Strings (Blacks): deep sustained cello/strings on beat 1 of each bar
     const stringsDensity = stringsCount / grid.rows;
-    if (stringsDensity > 0.08 && stepInBar === 0) {
+    if (stringsDensity > 0.06 && stepInBar === 0) {
       event.strings = {
         notes: bar.bassNotes,
-        velocity: Math.min(0.8, 0.3 + stringsDensity * 0.65),
+        velocity: Math.min(0.85, 0.38 + stringsDensity * 0.65),
         density: stringsDensity,
       };
       activePoints.push({
@@ -570,14 +571,14 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       });
     }
 
-    // 4. Rhythm (Whites): cohesive 8-step groove (kick on 0 & 4, shaker/hat on offbeats)
+    // 4. Rhythm (Whites): soft cohesive groove
     const rhythmDensity = rhythmCount / grid.rows;
     if (rhythmDensity > 0.04) {
       const kick = stepInBar === 0 || (stepInBar === 4 && rhythmDensity > 0.14);
       const hat = stepInBar === 2 || stepInBar === 6;
       const shaker = rhythmDensity > 0.18 && stepInBar % 2 === 1;
       if (kick || hat || shaker) {
-        const vel = Math.min(0.8, 0.25 + rhythmDensity * 0.9);
+        const vel = Math.min(0.75, 0.25 + rhythmDensity * 0.85);
         event.rhythm = {
           kick,
           hat,
@@ -594,12 +595,12 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       }
     }
 
-    // 5. Ambient (Grays): sustained atmospheric pad on beat 1 of every 2nd bar
+    // 5. Ambient (Grays): long breathing pad chords every 2 bars
     const ambientDensity = ambientCount / grid.rows;
-    if (ambientDensity > 0.1 && barIdx % 2 === 0 && stepInBar === 0) {
+    if (ambientDensity > 0.08 && barIdx % 2 === 0 && stepInBar === 0) {
       event.ambient = {
-        notes: [bar.chordNotes[0], bar.chordNotes[2]],
-        velocity: Math.min(0.7, 0.25 + ambientDensity * 0.55),
+        notes: [bar.chordNotes[0], bar.chordNotes[2], bar.chordNotes[3]],
+        velocity: Math.min(0.75, 0.32 + ambientDensity * 0.55),
         density: ambientDensity,
       };
       activePoints.push({

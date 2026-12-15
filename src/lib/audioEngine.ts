@@ -234,13 +234,13 @@ class LightWebAudioEngine {
     if (steps.length === 0) return;
 
     const bpm = this.currentMix?.bpm ?? 78;
-    const eighthSec = 60 / bpm / 2;
+    const stepSec = 60 / bpm / 1.5; // ~0.51s per step -> ~65s full painting song
 
     while (this.nextStepTime < this.ctx.currentTime + 0.12) {
       const idx = this.stepCursor % steps.length;
       const event = steps[idx];
       if (event) {
-        this.triggerStep(event, this.nextStepTime, eighthSec);
+        this.triggerStep(event, this.nextStepTime, stepSec);
         const delayMs = Math.max(
           0,
           (this.nextStepTime - this.ctx.currentTime) * 1000
@@ -251,7 +251,7 @@ class LightWebAudioEngine {
           }
         }, delayMs);
       }
-      this.nextStepTime += eighthSec;
+      this.nextStepTime += stepSec;
       this.stepCursor = (idx + 1) % steps.length;
     }
   }
@@ -282,7 +282,7 @@ class LightWebAudioEngine {
     env.connect(bus.filter);
 
     osc.start(time);
-    osc.stop(time + duration + 0.03);
+    osc.stop(time + duration + 0.05);
     osc.onended = () => {
       osc.disconnect();
       env.disconnect();
@@ -302,61 +302,55 @@ class LightWebAudioEngine {
     if (event.melody) {
       const inst: InstrumentPreset = mix.channels.melody.instrument;
       const freq = noteToFreq(event.melody.note);
-      const dur = event.melody.durationSec ?? stepDur * 1.8;
-      const vel = event.melody.velocity * 0.24;
+      const dur = event.melody.durationSec ?? stepDur * 2.6;
+      const vel = event.melody.velocity * 0.16;
 
       if (inst === "marimba") {
         this.playTone("melody", freq, time, dur * 0.7, vel, "sine", 0.005);
       } else if (inst === "harp") {
         this.playTone("melody", freq, time, dur * 1.3, vel * 0.9, "triangle", 0.008);
       } else {
-        // Warm felt piano / rhodes blend (fundamental + soft octave harmonic)
-        this.playTone("melody", freq, time, dur, vel, "triangle", 0.012);
-        this.playTone("melody", freq * 2, time, dur * 0.5, vel * 0.18, "sine", 0.01);
+        this.playTone("melody", freq, time, dur, vel, "triangle", 0.015);
+        this.playTone("melody", freq * 2, time, dur * 0.55, vel * 0.15, "sine", 0.012);
       }
     }
 
     if (event.harmony) {
-      const vel = (event.harmony.velocity * 0.11) / event.harmony.notes.length;
+      // Rich, prominent warm electric-piano/pad chords with long sustain
+      const vel = (event.harmony.velocity * 0.28) / event.harmony.notes.length;
       for (const n of event.harmony.notes) {
-        this.playTone(
-          "harmony",
-          noteToFreq(n),
-          time,
-          stepDur * 4.2,
-          vel,
-          "sine",
-          0.06
-        );
+        const f = noteToFreq(n);
+        this.playTone("harmony", f, time, stepDur * 7.2, vel, "triangle", 0.08);
+        this.playTone("harmony", f * 0.998, time, stepDur * 7.2, vel * 0.65, "sine", 0.12);
       }
     }
 
     if (event.strings) {
-      const vel = (event.strings.velocity * 0.12) / event.strings.notes.length;
+      const vel = (event.strings.velocity * 0.24) / event.strings.notes.length;
       for (const n of event.strings.notes) {
         this.playTone(
           "strings",
           noteToFreq(n),
           time,
-          stepDur * 7.5,
+          stepDur * 8.5,
           vel,
           "triangle",
-          0.35
+          0.45
         );
       }
     }
 
     if (event.ambient) {
-      const vel = (event.ambient.velocity * 0.09) / event.ambient.notes.length;
+      const vel = (event.ambient.velocity * 0.22) / event.ambient.notes.length;
       for (const n of event.ambient.notes) {
         this.playTone(
           "ambient",
           noteToFreq(n),
           time,
-          stepDur * 14,
+          stepDur * 15.5,
           vel,
           "sine",
-          0.6
+          0.8
         );
       }
     }
