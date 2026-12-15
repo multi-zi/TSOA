@@ -5,7 +5,15 @@ import { getArtworkBySourceAndId } from "@/lib/museums";
 import { MuseumSource } from "@/types/artwork";
 import { ArtworkPlayer } from "@/components/ArtworkPlayer";
 
-const VALID_SOURCES = new Set<MuseumSource>(["aic", "cma", "met", "wikimedia"]);
+const VALID_SOURCES = new Set<MuseumSource>([
+  "aic",
+  "cma",
+  "met",
+  "wikimedia",
+  "google_art",
+  "rijksmuseum",
+  "walters",
+]);
 
 interface PageProps {
   params: Promise<{ source: string; id: string }>;

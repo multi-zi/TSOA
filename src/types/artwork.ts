@@ -1,4 +1,11 @@
-export type MuseumSource = "aic" | "cma" | "met" | "wikimedia";
+export type MuseumSource =
+  | "aic"
+  | "cma"
+  | "met"
+  | "wikimedia"
+  | "google_art"
+  | "rijksmuseum"
+  | "walters";
 
 export interface ArtworkSummary {
   id: string; // e.g. "aic:27992"
@@ -15,7 +22,25 @@ export interface ArtworkSummary {
   externalUrl?: string;
 }
 
-export type ChannelId = "melody" | "harmony" | "strings" | "rhythm" | "ambient";
+export type LegacyChannelId = "melody" | "harmony" | "strings" | "rhythm" | "ambient";
+
+export type ChromaticChannelId =
+  | "drums"
+  | "cyan"
+  | "green"
+  | "red"
+  | "blue"
+  | "yellow"
+  | "violet"
+  | "neutral";
+
+export type ChannelId = LegacyChannelId | ChromaticChannelId;
+
+export type MappingMode =
+  | "spatial-staff"
+  | "pure-synesthesia"
+  | "hybrid-arrangement"
+  | "electronic-legacy";
 
 export type MusicalScale =
   | "auto"
@@ -32,7 +57,14 @@ export type InstrumentPreset =
   | "rhodes"
   | "strings"
   | "percussion"
-  | "pad";
+  | "pad"
+  | "drums"
+  | "winds"
+  | "orchestral_strings"
+  | "guitar"
+  | "bass"
+  | "keys"
+  | "choir_pad";
 
 export interface HslRange {
   hueMin: number; // 0-360
@@ -63,5 +95,7 @@ export interface MixState {
   transpose: number; // -12 to +12 semitones
   reverb: number; // 0 to 1
   delay: number; // 0 to 0.7
+  mappingMode: MappingMode;
+  sidechainDepth: number; // 0 to 1
   channels: Record<ChannelId, ChannelConfig>;
 }

@@ -6,10 +6,12 @@ import {
   ChannelConfig,
   ChannelId,
   InstrumentPreset,
+  MappingMode,
   MixState,
   MusicalScale,
 } from "@/types/artwork";
 import { audioEngine } from "@/lib/audioEngine";
+import { getVisibleChannels } from "@/lib/synesthesia";
 
 interface AbletonConsoleProps {
   mix: MixState;
@@ -21,18 +23,17 @@ interface AbletonConsoleProps {
   activeScale: string;
 }
 
-const CHANNEL_ORDER: ChannelId[] = [
-  "melody",
-  "harmony",
-  "strings",
-  "rhythm",
-  "ambient",
-];
-
 const MELODY_INSTRUMENTS: Array<{ value: InstrumentPreset; label: string }> = [
   { value: "piano", label: "Resonant Pluck Synth" },
   { value: "harp", label: "Warm Arp Lead" },
   { value: "marimba", label: "FM Glass Bell" },
+];
+
+const MAPPING_MODES: Array<{ value: MappingMode; label: string }> = [
+  { value: "spatial-staff", label: "Orchestrazione (Pentagramma Y)" },
+  { value: "pure-synesthesia", label: "Sinestesia Pura (Hue → Nota)" },
+  { value: "hybrid-arrangement", label: "Arrangiamento Ibrido" },
+  { value: "electronic-legacy", label: "Elettronica Classica (5 Bus)" },
 ];
 
 export function AbletonConsole({
@@ -46,13 +47,14 @@ export function AbletonConsole({
 }: AbletonConsoleProps) {
   const [open, setOpen] = useState(false);
   const meterRefs = React.useRef<Partial<Record<ChannelId, HTMLDivElement | null>>>({});
+  const visibleChannels = getVisibleChannels(mix.mappingMode);
 
   useEffect(() => {
     if (!open) return;
     let raf = 0;
     const tick = () => {
       const levels = audioEngine.getMeterLevels();
-      for (const id of CHANNEL_ORDER) {
+      for (const id of visibleChannels) {
         const el = meterRefs.current[id];
         if (el) {
           el.style.width = `${Math.round((levels[id] || 0) * 100)}%`;
@@ -62,7 +64,7 @@ export function AbletonConsole({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [open]);
+  }, [open, visibleChannels]);
 
   const updateChannel = (
     id: ChannelId,
@@ -137,13 +139,36 @@ export function AbletonConsole({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs">
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            {/* Orchestration / Mapping Mode */}
+            <label className="flex items-center gap-2 text-zinc-400">
+              <span className="font-mono text-[11px]">MODO</span>
+              <select
+                value={mix.mappingMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as MappingMode;
+                  onChange({
+                    ...mix,
+                    mappingMode: nextMode,
+                    sidechainDepth: nextMode === "electronic-legacy" ? 0.65 : 0.3,
+                  });
+                }}
+                className="rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-amber-300 outline-none cursor-pointer"
+              >
+                {MAPPING_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             {/* BPM */}
             <label className="flex items-center gap-2 text-zinc-400">
               <span className="font-mono text-[11px]">BPM</span>
               <input
                 type="range"
-                min={76}
+                min={60}
                 max={148}
                 value={mix.bpm}
                 onChange={(e) => onChange({ ...mix, bpm: Number(e.target.value) })}
@@ -220,6 +245,21 @@ export function AbletonConsole({
               />
             </label>
 
+            <label className="flex items-center gap-2 text-zinc-400" title="Profondità Sidechain">
+              <span className="font-mono text-[11px]">SC</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={mix.sidechainDepth}
+                onChange={(e) =>
+                  onChange({ ...mix, sidechainDepth: Number(e.target.value) })
+                }
+                className="w-14 accent-amber-400 cursor-pointer"
+              />
+            </label>
+
             <button
               type="button"
               onClick={onReset}
@@ -232,9 +272,15 @@ export function AbletonConsole({
           </div>
         </div>
 
-        {/* 5 Channel Strips */}
-        <div className="grid grid-cols-5 gap-2.5 overflow-x-auto px-4 py-3.5">
-          {CHANNEL_ORDER.map((id) => {
+        {/* Dynamic Channel Strips (5 Legacy or 8 Chromatic Orchestral) */}
+        <div
+          className={`grid gap-2.5 overflow-x-auto px-4 py-3.5 ${
+            visibleChannels.length === 5
+              ? "grid-cols-5"
+              : "grid-cols-4 xl:grid-cols-8"
+          }`}
+        >
+          {visibleChannels.map((id) => {
             const ch = mix.channels[id];
             const isPreviewing = previewChannel === id;
 

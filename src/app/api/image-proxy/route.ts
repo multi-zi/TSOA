@@ -5,6 +5,8 @@ const ALLOWED_HOSTS = new Set([
   "openaccess-cdn.clevelandart.org",
   "images.metmuseum.org",
   "upload.wikimedia.org",
+  "thumb.wikimedia.org",
+  "iiif.micr.io",
 ]);
 
 export async function GET(request: NextRequest) {

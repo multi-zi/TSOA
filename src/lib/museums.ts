@@ -249,33 +249,62 @@ async function fetchMet(query: string, limit: number): Promise<ArtworkSummary[]>
   }
 }
 
-// 4. Wikimedia Commons (Public Domain Paintings)
-async function fetchWikimedia(query: string, limit: number): Promise<ArtworkSummary[]> {
-  try {
-    const randomThemes = [
-      "oil on canvas painting",
-      "impressionism painting",
-      "renaissance painting",
-      "landscape painting",
-      "baroque painting",
-      "van gogh",
-      "monet",
-      "vermeer",
-    ];
-    const searchTerm = query
-      ? `${query} painting`
-      : randomThemes[Math.floor(Math.random() * randomThemes.length)];
+// 4. Wikimedia Commons (shared helper for Wikimedia, Google Art Project & Walters)
+function mapWikimediaPage(
+  page: Record<string, unknown>,
+  source: MuseumSource,
+  museumLabel: string,
+  pageIdOverride?: string
+): ArtworkSummary | null {
+  const infoList = page.imageinfo as Array<Record<string, unknown>> | undefined;
+  const info = infoList?.[0];
+  if (!info?.thumburl && !info?.url) return null;
 
+  const mime = String(info.url || "").toLowerCase();
+  if (!mime.endsWith(".jpg") && !mime.endsWith(".jpeg") && !mime.endsWith(".png")) {
+    return null;
+  }
+
+  const pageId = pageIdOverride ?? String(page.pageid);
+  const meta = info.extmetadata as Record<string, { value?: string }> | undefined;
+  const titleRaw =
+    meta?.ObjectName?.value ||
+    String(page.title || "")
+      .replace(/^File:/, "")
+      .replace(/\.[a-zA-Z]+$/, "")
+      .replace(/\s*-\s*Google Art Project$/i, "");
+  const thumbUrl = String(info.thumburl || info.url);
+
+  return {
+    id: `${source}:${pageId}`,
+    source,
+    sourceId: pageId,
+    title: cleanText(titleRaw, "Untitled").slice(0, 90),
+    artist: cleanText(meta?.Artist?.value, "Unknown Artist").slice(0, 70),
+    date: cleanText(meta?.DateTimeOriginal?.value, "").slice(0, 30),
+    museum: museumLabel,
+    imageUrl: thumbUrl,
+    thumbnailUrl: thumbUrl,
+    aspectRatio: clampAspect(Number(info.width), Number(info.height)),
+    externalUrl: info.descriptionurl ? String(info.descriptionurl) : undefined,
+  };
+}
+
+async function fetchWikimediaQuery(
+  params: Record<string, string>,
+  source: MuseumSource,
+  museumLabel: string
+): Promise<ArtworkSummary[]> {
+  try {
     const url = new URL("https://commons.wikimedia.org/w/api.php");
     url.searchParams.set("action", "query");
-    url.searchParams.set("generator", "search");
-    url.searchParams.set("gsrnamespace", "6");
-    url.searchParams.set("gsrsearch", searchTerm);
-    url.searchParams.set("gsrlimit", String(limit));
     url.searchParams.set("prop", "imageinfo");
     url.searchParams.set("iiprop", "url|size|extmetadata");
-    url.searchParams.set("iiurlwidth", "800");
+    url.searchParams.set("iiurlwidth", "900");
     url.searchParams.set("format", "json");
+    for (const [k, v] of Object.entries(params)) {
+      url.searchParams.set(k, v);
+    }
 
     const res = await fetch(url.toString(), {
       headers: { "User-Agent": USER_AGENT },
@@ -289,36 +318,8 @@ async function fetchWikimedia(query: string, limit: number): Promise<ArtworkSumm
 
     const results: ArtworkSummary[] = [];
     for (const page of Object.values(pages) as Array<Record<string, unknown>>) {
-      const infoList = page.imageinfo as Array<Record<string, unknown>> | undefined;
-      const info = infoList?.[0];
-      if (!info?.thumburl && !info?.url) continue;
-
-      const mime = String(info.url || "").toLowerCase();
-      if (!mime.endsWith(".jpg") && !mime.endsWith(".jpeg") && !mime.endsWith(".png")) {
-        continue;
-      }
-
-      const meta = info.extmetadata as Record<string, { value?: string }> | undefined;
-      const titleRaw =
-        meta?.ObjectName?.value ||
-        String(page.title || "").replace(/^File:/, "").replace(/\.[a-zA-Z]+$/, "");
-      const artistRaw = meta?.Artist?.value;
-      const dateRaw = meta?.DateTimeOriginal?.value;
-      const thumbUrl = String(info.thumburl || info.url);
-
-      results.push({
-        id: `wikimedia:${page.pageid}`,
-        source: "wikimedia",
-        sourceId: String(page.pageid),
-        title: cleanText(titleRaw, "Untitled").slice(0, 90),
-        artist: cleanText(artistRaw, "Unknown Artist").slice(0, 70),
-        date: cleanText(dateRaw, "").slice(0, 30),
-        museum: "Wikimedia Commons",
-        imageUrl: thumbUrl,
-        thumbnailUrl: thumbUrl,
-        aspectRatio: clampAspect(Number(info.width), Number(info.height)),
-        externalUrl: info.descriptionurl ? String(info.descriptionurl) : undefined,
-      });
+      const mapped = mapWikimediaPage(page, source, museumLabel);
+      if (mapped) results.push(mapped);
     }
     return results;
   } catch {
@@ -326,7 +327,11 @@ async function fetchWikimedia(query: string, limit: number): Promise<ArtworkSumm
   }
 }
 
-async function fetchWikimediaById(pageId: string): Promise<ArtworkSummary | null> {
+async function fetchWikimediaPageById(
+  pageId: string,
+  source: MuseumSource,
+  museumLabel: string
+): Promise<ArtworkSummary | null> {
   try {
     const url = new URL("https://commons.wikimedia.org/w/api.php");
     url.searchParams.set("action", "query");
@@ -342,28 +347,213 @@ async function fetchWikimediaById(pageId: string): Promise<ArtworkSummary | null
     });
     if (!res.ok) return null;
     const data = await res.json();
-    const page = data?.query?.pages?.[pageId];
-    const info = page?.imageinfo?.[0];
-    if (!info?.thumburl && !info?.url) return null;
-    const meta = info.extmetadata as Record<string, { value?: string }> | undefined;
-    const titleRaw =
-      meta?.ObjectName?.value ||
-      String(page.title || "").replace(/^File:/, "").replace(/\.[a-zA-Z]+$/, "");
-    return {
-      id: `wikimedia:${pageId}`,
-      source: "wikimedia",
-      sourceId: pageId,
-      title: cleanText(titleRaw, "Untitled").slice(0, 90),
-      artist: cleanText(meta?.Artist?.value, "Unknown Artist").slice(0, 70),
-      date: cleanText(meta?.DateTimeOriginal?.value, "").slice(0, 30),
-      museum: "Wikimedia Commons",
-      imageUrl: String(info.thumburl || info.url),
-      thumbnailUrl: String(info.thumburl || info.url),
-      aspectRatio: clampAspect(Number(info.width), Number(info.height)),
-      externalUrl: info.descriptionurl ? String(info.descriptionurl) : undefined,
-    };
+    const page = data?.query?.pages?.[pageId] as Record<string, unknown> | undefined;
+    if (!page) return null;
+    return mapWikimediaPage(page, source, museumLabel, pageId);
   } catch {
     return null;
+  }
+}
+
+async function fetchWikimedia(query: string, limit: number): Promise<ArtworkSummary[]> {
+  const randomThemes = [
+    "oil on canvas painting",
+    "impressionism painting",
+    "renaissance painting",
+    "landscape painting",
+    "baroque painting",
+    "van gogh",
+    "monet",
+    "vermeer",
+  ];
+  const searchTerm = query
+    ? `${query} painting`
+    : randomThemes[Math.floor(Math.random() * randomThemes.length)];
+
+  return fetchWikimediaQuery(
+    {
+      generator: "search",
+      gsrnamespace: "6",
+      gsrsearch: searchTerm,
+      gsrlimit: String(limit),
+    },
+    "wikimedia",
+    "Wikimedia Commons"
+  );
+}
+
+// 5. Google Art Project (via Wikimedia Commons high-res scans)
+async function fetchGoogleArtProject(
+  query: string,
+  limit: number,
+  pageNum = 1
+): Promise<ArtworkSummary[]> {
+  const themes = [
+    "painting",
+    "oil on canvas",
+    "landscape",
+    "portrait",
+    "impressionism",
+    "renaissance",
+  ];
+  const searchTerm = query
+    ? `intitle:"Google Art Project" ${query}`
+    : `intitle:"Google Art Project" ${themes[Math.floor(Math.random() * themes.length)]}`;
+  const offset = query
+    ? (pageNum - 1) * limit
+    : Math.floor(Math.random() * 40) + (pageNum - 1) * limit;
+
+  return fetchWikimediaQuery(
+    {
+      generator: "search",
+      gsrnamespace: "6",
+      gsrsearch: searchTerm,
+      gsrlimit: String(limit),
+      gsroffset: String(offset),
+    },
+    "google_art",
+    "Google Art Project"
+  );
+}
+
+// 6. Walters Art Museum (via Wikimedia Commons CC0 collection)
+async function fetchWalters(query: string, limit: number): Promise<ArtworkSummary[]> {
+  if (query) {
+    return fetchWikimediaQuery(
+      {
+        generator: "search",
+        gsrnamespace: "6",
+        gsrsearch: `incategory:"Paintings_in_the_Walters_Art_Museum" ${query}`,
+        gsrlimit: String(limit),
+      },
+      "walters",
+      "Walters Art Museum"
+    );
+  }
+
+  const batch = await fetchWikimediaQuery(
+    {
+      generator: "categorymembers",
+      gcmtitle: "Category:Paintings_in_the_Walters_Art_Museum",
+      gcmtype: "file",
+      gcmlimit: "24",
+    },
+    "walters",
+    "Walters Art Museum"
+  );
+  return shuffle(batch).slice(0, limit);
+}
+
+// 7. Rijksmuseum (Linked Art Search API + IIIF)
+async function fetchJsonLd(url: string, timeoutMs = 4500): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/ld+json, application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRijksmuseumById(id: string): Promise<ArtworkSummary | null> {
+  const obj = await fetchJsonLd(`https://id.rijksmuseum.nl/${encodeURIComponent(id)}`, 5500);
+  if (!obj) return null;
+
+  const shows = obj.shows as Array<{ id?: string }> | undefined;
+  const visualUrl = shows?.[0]?.id;
+  if (!visualUrl) return null;
+
+  const visual = await fetchJsonLd(visualUrl, 4500);
+  const digitallyShownBy = visual?.digitally_shown_by as Array<{ id?: string }> | undefined;
+  const digitalUrl = digitallyShownBy?.[0]?.id;
+  if (!digitalUrl) return null;
+
+  const digital = await fetchJsonLd(digitalUrl, 4500);
+  const accessPoints = digital?.access_point as Array<{ id?: string }> | undefined;
+  const rawImg = accessPoints?.[0]?.id;
+  if (!rawImg) return null;
+
+  const imageUrl = rawImg.includes("iiif.micr.io")
+    ? rawImg.replace("/full/max/", "/full/1000,/")
+    : rawImg;
+  const thumbnailUrl = rawImg.includes("iiif.micr.io")
+    ? rawImg.replace("/full/max/", "/full/500,/")
+    : rawImg;
+
+  const names = (obj.identified_by as Array<Record<string, unknown>> | undefined)?.filter(
+    (n) => n.type === "Name" && typeof n.content === "string"
+  );
+  const enName = names?.find((n) =>
+    Array.isArray(n.language) &&
+    n.language.some((l: Record<string, unknown>) => String(l.id || "").endsWith("300388277"))
+  );
+  const titleRaw = (enName?.content || names?.[0]?.content) as string | undefined;
+
+  const producedBy = obj.produced_by as Record<string, unknown> | undefined;
+  const refs = producedBy?.referred_to_by as Array<{ content?: string }> | undefined;
+  const artistRaw = refs?.[0]?.content;
+
+  const timespan = producedBy?.timespan as Record<string, unknown> | undefined;
+  const dateNames = timespan?.identified_by as Array<{ content?: string }> | undefined;
+  const dateRaw =
+    dateNames?.[0]?.content ||
+    (typeof timespan?.begin_of_the_begin === "string"
+      ? timespan.begin_of_the_begin.slice(0, 4)
+      : "");
+
+  return {
+    id: `rijksmuseum:${id}`,
+    source: "rijksmuseum",
+    sourceId: id,
+    title: cleanText(titleRaw, "Untitled").slice(0, 90),
+    artist: cleanText(artistRaw, "Unknown Artist").slice(0, 70),
+    date: cleanText(dateRaw, "").slice(0, 30),
+    museum: "Rijksmuseum",
+    imageUrl,
+    thumbnailUrl,
+    aspectRatio: 1.2,
+    externalUrl: `https://www.rijksmuseum.nl/en/collection`,
+  };
+}
+
+async function fetchRijksmuseum(
+  query: string,
+  limit: number,
+  pageNum = 1
+): Promise<ArtworkSummary[]> {
+  try {
+    const url = new URL("https://data.rijksmuseum.nl/search/collection");
+    url.searchParams.set("type", "painting");
+    url.searchParams.set("imageAvailable", "true");
+    if (query) url.searchParams.set("title", query);
+
+    const res = await fetch(url.toString(), {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(5500),
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const items: Array<{ id?: string }> = Array.isArray(data?.orderedItems)
+      ? data.orderedItems
+      : [];
+    if (items.length === 0) return [];
+
+    const pool = query
+      ? items.slice((pageNum - 1) * limit, pageNum * limit)
+      : shuffle(items).slice(0, limit);
+
+    const ids = pool
+      .map((item) => String(item.id || "").split("/").pop() || "")
+      .filter(Boolean);
+
+    const settled = await Promise.all(ids.map((id) => fetchRijksmuseumById(id)));
+    return settled.filter((item): item is ArtworkSummary => item !== null);
+  } catch {
+    return [];
   }
 }
 
@@ -372,14 +562,25 @@ export async function searchAllMuseums(
   page = 1
 ): Promise<ArtworkSummary[]> {
   const q = query.trim();
-  const [aic, cma, met, wiki] = await Promise.all([
-    fetchAIC(q, 10, page),
-    fetchCMA(q, 10, page),
-    fetchMet(q, 6),
-    fetchWikimedia(q, 8),
+  const [aic, cma, met, wiki, googleArt, rijks, walters] = await Promise.all([
+    fetchAIC(q, 8, page),
+    fetchCMA(q, 8, page),
+    fetchMet(q, 5),
+    fetchWikimedia(q, 6),
+    fetchGoogleArtProject(q, 8, page),
+    fetchRijksmuseum(q, 6, page),
+    fetchWalters(q, 6),
   ]);
 
-  const combined = [...aic, ...cma, ...met, ...wiki];
+  const combined = [
+    ...aic,
+    ...cma,
+    ...met,
+    ...wiki,
+    ...googleArt,
+    ...rijks,
+    ...walters,
+  ];
   const seen = new Set<string>();
   const unique = combined.filter((item) => {
     const key = `${item.title.toLowerCase().slice(0, 28)}-${item.source}`;
@@ -403,7 +604,13 @@ export async function getArtworkBySourceAndId(
     case "met":
       return fetchMetById(id);
     case "wikimedia":
-      return fetchWikimediaById(id);
+      return fetchWikimediaPageById(id, "wikimedia", "Wikimedia Commons");
+    case "google_art":
+      return fetchWikimediaPageById(id, "google_art", "Google Art Project");
+    case "walters":
+      return fetchWikimediaPageById(id, "walters", "Walters Art Museum");
+    case "rijksmuseum":
+      return fetchRijksmuseumById(id);
     default:
       return null;
   }

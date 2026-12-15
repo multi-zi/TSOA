@@ -24,6 +24,7 @@ import {
   extractImageGrid,
   hueToSemitone,
   matchesHsl,
+  resolveChannelForPixel,
 } from "@/lib/synesthesia";
 import { audioEngine } from "@/lib/audioEngine";
 import { decodeMixFromParam, encodeMixToParam } from "@/lib/mixShare";
@@ -127,7 +128,12 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {
-        setMix(createDefaultMixState(extracted.suggestedBpm));
+        setMix(
+          createDefaultMixState(
+            extracted.suggestedBpm,
+            extracted.suggestedMappingMode
+          )
+        );
       }
     } catch {
       setImageError(true);
@@ -185,7 +191,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   const handleResetMix = () => {
     if (!grid) return;
-    setMix(createDefaultMixState(grid.suggestedBpm));
+    setMix(createDefaultMixState(grid.suggestedBpm, grid.suggestedMappingMode));
   };
 
   const handleToggleFullscreen = async () => {
@@ -228,7 +234,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const { semitone, octaveBoost } = hueToSemitone(px.h);
     const octave = (px.l < 40 ? 3 : px.l > 68 ? 5 : 4) + octaveBoost;
     const note = `${NOTE_NAMES[(semitone + mix.transpose + 12) % 12]}${octave}`;
-    audioEngine.playTouchNote(note, Math.max(0.35, px.s / 100));
+    const channelId = resolveChannelForPixel(px, mix);
+    audioEngine.playTouchNote(note, Math.max(0.35, px.s / 100), channelId);
   };
 
   const drawOverlay = useCallback(() => {

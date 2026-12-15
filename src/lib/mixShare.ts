@@ -1,5 +1,5 @@
 import LZString from "lz-string";
-import { ChannelId, MixState } from "@/types/artwork";
+import { ChannelId, MappingMode, MixState } from "@/types/artwork";
 import { createDefaultMixState } from "./synesthesia";
 
 export function encodeMixToParam(mix: MixState): string {
@@ -9,6 +9,8 @@ export function encodeMixToParam(mix: MixState): string {
     t: mix.transpose,
     r: Number(mix.reverb.toFixed(2)),
     d: Number(mix.delay.toFixed(2)),
+    mm: mix.mappingMode,
+    sd: Number(mix.sidechainDepth.toFixed(2)),
     c: Object.fromEntries(
       (Object.keys(mix.channels) as ChannelId[]).map((id) => {
         const ch = mix.channels[id];
@@ -43,11 +45,17 @@ export function decodeMixFromParam(param: string | null | undefined): MixState |
     const raw = LZString.decompressFromEncodedURIComponent(param);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    const base = createDefaultMixState(typeof parsed.b === "number" ? parsed.b : 84);
+    // Legacy links without `mm` default to "electronic-legacy" for exact backward compatibility
+    const mode: MappingMode = parsed.mm || "electronic-legacy";
+    const base = createDefaultMixState(
+      typeof parsed.b === "number" ? parsed.b : 114,
+      mode
+    );
     if (parsed.s) base.scale = parsed.s;
     if (typeof parsed.t === "number") base.transpose = parsed.t;
     if (typeof parsed.r === "number") base.reverb = parsed.r;
     if (typeof parsed.d === "number") base.delay = parsed.d;
+    if (typeof parsed.sd === "number") base.sidechainDepth = parsed.sd;
 
     if (parsed.c && typeof parsed.c === "object") {
       for (const id of Object.keys(base.channels) as ChannelId[]) {
