@@ -32,7 +32,7 @@ const CHANNEL_ORDER: ChannelId[] = [
 const MELODY_INSTRUMENTS: Array<{ value: InstrumentPreset; label: string }> = [
   { value: "piano", label: "Resonant Pluck Synth" },
   { value: "harp", label: "Warm Arp Lead" },
-  { value: "marimba", label: "Sub Sine Pluck" },
+  { value: "marimba", label: "FM Glass Bell" },
 ];
 
 export function AbletonConsole({
@@ -143,8 +143,8 @@ export function AbletonConsole({
               <span className="font-mono text-[11px]">BPM</span>
               <input
                 type="range"
-                min={52}
-                max={136}
+                min={76}
+                max={148}
                 value={mix.bpm}
                 onChange={(e) => onChange({ ...mix, bpm: Number(e.target.value) })}
                 className="w-20 accent-amber-400 cursor-pointer"

@@ -42,6 +42,7 @@ class ElectronicWebAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private sidechainDuckBus: GainNode | null = null;
   private delayNode: DelayNode | null = null;
   private delayFeedback: GainNode | null = null;
   private delaySend: GainNode | null = null;
@@ -95,30 +96,41 @@ class ElectronicWebAudioEngine {
     }
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -16;
-    this.compressor.knee.value = 18;
-    this.compressor.ratio.value = 3.2;
-    this.compressor.attack.value = 0.008;
-    this.compressor.release.value = 0.2;
+    this.compressor.threshold.value = -14;
+    this.compressor.knee.value = 14;
+    this.compressor.ratio.value = 3.5;
+    this.compressor.attack.value = 0.006;
+    this.compressor.release.value = 0.18;
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.58;
+    this.masterGain.gain.value = 0.65;
     this.compressor.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
-    // Tempo-synced dotted-eighth delay (lightweight, 1 DelayNode)
+    // Sidechain ducking bus: non-drum channels route through here so every Kick punches cleanly through!
+    this.sidechainDuckBus = ctx.createGain();
+    this.sidechainDuckBus.gain.value = 1.0;
+    this.sidechainDuckBus.connect(this.compressor);
+
+    // Tempo-synced dotted-eighth stereo echo
     if (!lightMode) {
       this.delayNode = ctx.createDelay(1.0);
       this.delayNode.delayTime.value = (60 / mix.bpm) * 0.75;
       this.delayFeedback = ctx.createGain();
-      this.delayFeedback.gain.value = 0.28;
+      this.delayFeedback.gain.value = 0.3;
       this.delaySend = ctx.createGain();
-      this.delaySend.gain.value = mix.delay * 0.42;
+      this.delaySend.gain.value = mix.delay * 0.45;
+
+      const delayFilter = ctx.createBiquadFilter();
+      delayFilter.type = "bandpass";
+      delayFilter.frequency.value = 1600;
+      delayFilter.Q.value = 0.7;
 
       this.delaySend.connect(this.delayNode);
-      this.delayNode.connect(this.delayFeedback);
+      this.delayNode.connect(delayFilter);
+      delayFilter.connect(this.delayFeedback);
       this.delayFeedback.connect(this.delayNode);
-      this.delayNode.connect(this.compressor);
+      delayFilter.connect(this.sidechainDuckBus);
     }
 
     const bufLen = Math.floor(ctx.sampleRate * 0.25);
@@ -149,7 +161,14 @@ class ElectronicWebAudioEngine {
 
       filter.connect(panner);
       panner.connect(gain);
-      gain.connect(this.compressor);
+
+      // Rhythm goes straight to master compressor; synths/bass go through sidechain duck bus!
+      if (id === "rhythm") {
+        gain.connect(this.compressor);
+      } else {
+        gain.connect(this.sidechainDuckBus);
+      }
+
       if (this.delaySend && (id === "melody" || id === "harmony")) {
         gain.connect(this.delaySend);
       }
@@ -172,7 +191,7 @@ class ElectronicWebAudioEngine {
         0.05
       );
       this.delaySend.gain.setTargetAtTime(
-        Math.min(0.48, mix.delay * 0.45 + mix.reverb * 0.15),
+        Math.min(0.5, mix.delay * 0.45 + mix.reverb * 0.15),
         now,
         0.05
       );
@@ -236,7 +255,7 @@ class ElectronicWebAudioEngine {
     const steps = this.currentScore.steps;
     if (steps.length === 0) return;
 
-    const bpm = this.currentMix?.bpm ?? 114;
+    const bpm = this.currentMix?.bpm ?? 118;
     const stepSec = 60 / bpm / 4; // 16th-note electronic grid
 
     while (this.nextStepTime < this.ctx.currentTime + 0.1) {
@@ -266,9 +285,12 @@ class ElectronicWebAudioEngine {
     duration: number,
     peakGain: number,
     type: OscillatorType,
-    attack = 0.008,
+    attack = 0.006,
     filterSweepStart?: number,
-    filterSweepEnd?: number
+    filterSweepEnd?: number,
+    resonance = 2.4,
+    detuneCents = 0,
+    panOffset = 0
   ): void {
     if (!this.ctx) return;
     const bus = this.buses[busId];
@@ -278,40 +300,123 @@ class ElectronicWebAudioEngine {
     const env = this.ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, time);
+    if (detuneCents !== 0) {
+      osc.detune.setValueAtTime(detuneCents, time);
+    }
 
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peakGain, time + attack);
     env.gain.exponentialRampToValueAtTime(0.0001, time + duration);
 
+    let lastNode: AudioNode = osc;
+    let extraFilter: BiquadFilterNode | null = null;
+    let extraPan: StereoPannerNode | null = null;
+
     if (filterSweepStart && filterSweepEnd) {
-      const f = this.ctx.createBiquadFilter();
-      f.type = "lowpass";
-      f.Q.value = 2.4;
-      f.frequency.setValueAtTime(filterSweepStart, time);
-      f.frequency.exponentialRampToValueAtTime(
-        Math.max(120, filterSweepEnd),
-        time + Math.min(duration, 0.25)
+      extraFilter = this.ctx.createBiquadFilter();
+      extraFilter.type = "lowpass";
+      extraFilter.Q.value = resonance;
+      extraFilter.frequency.setValueAtTime(filterSweepStart, time);
+      extraFilter.frequency.exponentialRampToValueAtTime(
+        Math.max(110, filterSweepEnd),
+        time + Math.min(duration * 0.85, 0.32)
       );
-      osc.connect(f);
-      f.connect(env);
-      osc.onended = () => {
-        osc.disconnect();
-        f.disconnect();
-        env.disconnect();
-      };
-    } else {
-      osc.connect(env);
-      osc.onended = () => {
-        osc.disconnect();
-        env.disconnect();
-      };
+      lastNode.connect(extraFilter);
+      lastNode = extraFilter;
     }
 
-    env.connect(bus.filter);
+    lastNode.connect(env);
+    lastNode = env;
+
+    if (panOffset !== 0) {
+      extraPan = this.ctx.createStereoPanner();
+      extraPan.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, panOffset)), time);
+      lastNode.connect(extraPan);
+      lastNode = extraPan;
+    }
+
+    lastNode.connect(bus.filter);
     osc.start(time);
     osc.stop(time + duration + 0.04);
 
-    this.meterPeaks[busId] = Math.min(1, peakGain * 2.5);
+    osc.onended = () => {
+      osc.disconnect();
+      extraFilter?.disconnect();
+      env.disconnect();
+      extraPan?.disconnect();
+    };
+
+    this.meterPeaks[busId] = Math.min(1, peakGain * 2.6);
+  }
+
+  private triggerPunchyKick(time: number, velocity: number, accent: boolean): void {
+    if (!this.ctx || !this.buses.rhythm) return;
+    const dest = this.buses.rhythm.filter;
+    const level = velocity * (accent ? 0.82 : 0.68);
+
+    // 1. Sub & Chest Body (170Hz -> 48Hz sine)
+    const bodyOsc = this.ctx.createOscillator();
+    const bodyEnv = this.ctx.createGain();
+    bodyOsc.type = "sine";
+    bodyOsc.frequency.setValueAtTime(170, time);
+    bodyOsc.frequency.exponentialRampToValueAtTime(62, time + 0.045);
+    bodyOsc.frequency.exponentialRampToValueAtTime(46, time + 0.18);
+
+    bodyEnv.gain.setValueAtTime(0.0001, time);
+    bodyEnv.gain.linearRampToValueAtTime(level, time + 0.003);
+    bodyEnv.gain.exponentialRampToValueAtTime(level * 0.55, time + 0.08);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0001, time + 0.28);
+
+    bodyOsc.connect(bodyEnv);
+    bodyEnv.connect(dest);
+    bodyOsc.start(time);
+    bodyOsc.stop(time + 0.3);
+
+    // 2. Mid-Punch Transient (triangle 520Hz -> 85Hz so kick cuts through laptop/phone speakers!)
+    const punchOsc = this.ctx.createOscillator();
+    const punchEnv = this.ctx.createGain();
+    punchOsc.type = "triangle";
+    punchOsc.frequency.setValueAtTime(520, time);
+    punchOsc.frequency.exponentialRampToValueAtTime(85, time + 0.026);
+
+    punchEnv.gain.setValueAtTime(0.0001, time);
+    punchEnv.gain.linearRampToValueAtTime(level * 0.55, time + 0.002);
+    punchEnv.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
+
+    punchOsc.connect(punchEnv);
+    punchEnv.connect(dest);
+    punchOsc.start(time);
+    punchOsc.stop(time + 0.055);
+
+    bodyOsc.onended = () => {
+      bodyOsc.disconnect();
+      bodyEnv.disconnect();
+    };
+    punchOsc.onended = () => {
+      punchOsc.disconnect();
+      punchEnv.disconnect();
+    };
+
+    // 3. Real Electronic Sidechain Pump on synths/bass when kick hits!
+    const anySolo = this.currentMix
+      ? Object.values(this.currentMix.channels).some((c) => c.solo)
+      : false;
+    const rhythmAudible = this.currentMix
+      ? anySolo
+        ? this.currentMix.channels.rhythm.solo
+        : !this.currentMix.channels.rhythm.mute &&
+          this.currentMix.channels.rhythm.gain > 0.05
+      : true;
+
+    if (this.sidechainDuckBus && rhythmAudible) {
+      const g = this.sidechainDuckBus.gain;
+      g.cancelScheduledValues(time);
+      g.setValueAtTime(1.0, time);
+      g.linearRampToValueAtTime(0.42, time + 0.012);
+      g.exponentialRampToValueAtTime(1.0, time + 0.19);
+    }
+
+    this.meterPeaks.rhythm = Math.min(1, level * 1.2);
   }
 
   private triggerStep(
@@ -322,49 +427,178 @@ class ElectronicWebAudioEngine {
     const mix = this.currentMix;
     if (!mix) return;
 
-    // 1. Lead / Arpeggiator (Pluck Synth)
+    // 1. Electronic Kick, Clap, Open Hat & Shaker (Whites & Highlights)
+    if (event.rhythm && this.ctx && this.buses.rhythm) {
+      if (event.rhythm.kick) {
+        this.triggerPunchyKick(time, event.rhythm.velocity, event.rhythm.kickAccent);
+      }
+
+      if (event.rhythm.clap && this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.value = 1550;
+        bp.Q.value = 1.3;
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(event.rhythm.velocity * 0.24, time);
+        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
+        src.connect(bp);
+        bp.connect(env);
+        env.connect(this.buses.rhythm.filter);
+        src.start(time);
+        src.stop(time + 0.15);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          env.disconnect();
+        };
+      }
+
+      if ((event.rhythm.openHat || event.rhythm.hat || event.rhythm.shaker) && this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value = event.rhythm.openHat
+          ? 5800
+          : event.rhythm.hat
+          ? 7000
+          : 9200;
+        const decay = event.rhythm.openHat ? 0.13 : 0.048;
+        const peak =
+          event.rhythm.velocity *
+          (event.rhythm.openHat ? 0.13 : event.rhythm.hat ? 0.075 : 0.05);
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(peak, time);
+        env.gain.exponentialRampToValueAtTime(0.0001, time + decay);
+        src.connect(hp);
+        hp.connect(env);
+        env.connect(this.buses.rhythm.filter);
+        src.start(time);
+        src.stop(time + decay + 0.01);
+        src.onended = () => {
+          src.disconnect();
+          hp.disconnect();
+          env.disconnect();
+        };
+      }
+    }
+
+    // 2. Melodic & Rhythmic Bassline (Colors + Blacks)
+    if (event.strings) {
+      const dur = Math.max(stepDur * 0.9, stepDur * event.strings.durationSteps * 0.92);
+      const vel = event.strings.velocity * 0.3;
+      const freq = noteToFreq(event.strings.note);
+      const subFreq = noteToFreq(event.strings.subNote);
+      const q = event.strings.accent ? 4.8 : 2.8;
+
+      // Resonant sawtooth character layer (makes dark color changes clearly audible!)
+      this.playSynthNote(
+        "strings",
+        freq,
+        time,
+        dur,
+        vel * 0.85,
+        "sawtooth",
+        0.005,
+        event.strings.cutoff,
+        140,
+        q
+      );
+      // Solid sub-bass foundation layer
+      this.playSynthNote(
+        "strings",
+        subFreq,
+        time,
+        dur,
+        vel * 0.75,
+        "sine",
+        0.006
+      );
+    }
+
+    // 3. Lead / Arpeggiator (Dynamic phrasing, filter & stereo motion)
     if (event.melody) {
       const inst: InstrumentPreset = mix.channels.melody.instrument;
       const freq = noteToFreq(event.melody.note);
       const dur = event.melody.durationSec;
-      const vel = event.melody.velocity * 0.16;
+      const vel = event.melody.velocity * 0.17;
+      const pan = event.melody.panOffset;
 
       if (inst === "marimba") {
-        this.playSynthNote("melody", freq, time, dur * 0.65, vel, "sine", 0.004);
+        // Crystalline FM-like Sub/Glass Bell (fundamental + 3x harmonic)
+        this.playSynthNote("melody", freq, time, dur * 0.8, vel, "sine", 0.003, undefined, undefined, 1, 0, pan);
+        this.playSynthNote("melody", freq * 3, time, dur * 0.25, vel * 0.28, "sine", 0.002, undefined, undefined, 1, 0, -pan);
       } else if (inst === "harp") {
+        // Warm stereo detuned analog lead
         this.playSynthNote(
           "melody",
           freq,
           time,
-          dur * 1.2,
-          vel * 0.9,
-          "triangle",
-          0.006,
+          dur * 1.15,
+          vel * 0.75,
+          "sawtooth",
+          0.012,
           event.melody.cutoff,
-          600
+          520,
+          event.melody.resonance * 0.7,
+          7,
+          pan
+        );
+        this.playSynthNote(
+          "melody",
+          freq,
+          time,
+          dur * 1.15,
+          vel * 0.75,
+          "triangle",
+          0.012,
+          undefined,
+          undefined,
+          1,
+          -7,
+          -pan
         );
       } else {
-        // Electronic resonant pluck (sawtooth + triangle blend)
+        // Modern Electronic Resonant Pluck (saw + square octave/detune)
         this.playSynthNote(
           "melody",
           freq,
           time,
           dur,
-          vel * 0.7,
+          vel * 0.78,
           "sawtooth",
-          0.005,
+          0.004,
           event.melody.cutoff,
-          480
+          380,
+          event.melody.resonance,
+          5,
+          pan
         );
-        this.playSynthNote("melody", freq, time, dur, vel * 0.55, "triangle", 0.005);
+        this.playSynthNote(
+          "melody",
+          freq,
+          time,
+          dur * 0.75,
+          vel * 0.42,
+          "square",
+          0.004,
+          event.melody.cutoff * 0.8,
+          320,
+          2.0,
+          -6,
+          -pan
+        );
       }
     }
 
-    // 2. Chord Stabs / Pad
+    // 4. Chord Stabs / Pad
     if (event.harmony) {
-      const dur = event.harmony.isStab ? stepDur * 2.2 : stepDur * 14;
-      const attack = event.harmony.isStab ? 0.008 : 0.35;
-      const vel = (event.harmony.velocity * (event.harmony.isStab ? 0.22 : 0.2)) /
+      const dur = event.harmony.isStab ? stepDur * 2.1 : stepDur * 14;
+      const attack = event.harmony.isStab ? 0.007 : 0.35;
+      const vel =
+        (event.harmony.velocity * (event.harmony.isStab ? 0.22 : 0.18)) /
         event.harmony.notes.length;
 
       for (const n of event.harmony.notes) {
@@ -378,34 +612,15 @@ class ElectronicWebAudioEngine {
           "sawtooth",
           attack,
           event.harmony.cutoff,
-          380
+          360,
+          2.2
         );
       }
     }
 
-    // 3. Bassline (Blacks -> Rolling or Sub Bass)
-    if (event.strings) {
-      const dur = event.strings.isRolling ? stepDur * 1.7 : stepDur * 6.5;
-      const vel = event.strings.velocity * 0.24;
-      for (const n of event.strings.notes) {
-        const f = noteToFreq(n);
-        this.playSynthNote(
-          "strings",
-          f,
-          time,
-          dur,
-          vel,
-          "sawtooth",
-          0.006,
-          950,
-          160
-        );
-      }
-    }
-
-    // 4. Texture (Grays)
+    // 5. Texture (Grays)
     if (event.ambient) {
-      const vel = (event.ambient.velocity * 0.16) / event.ambient.notes.length;
+      const vel = (event.ambient.velocity * 0.15) / event.ambient.notes.length;
       for (const n of event.ambient.notes) {
         this.playSynthNote(
           "ambient",
@@ -418,80 +633,24 @@ class ElectronicWebAudioEngine {
         );
       }
     }
-
-    // 5. Electronic Kick, Clap, Hat & Shaker (Whites)
-    if (event.rhythm && this.ctx && this.buses.rhythm) {
-      if (event.rhythm.kick) {
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(148, time);
-        osc.frequency.exponentialRampToValueAtTime(44, time + 0.085);
-        env.gain.setValueAtTime(0.0001, time);
-        env.gain.linearRampToValueAtTime(event.rhythm.velocity * 0.38, time + 0.003);
-        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
-        osc.connect(env);
-        env.connect(this.buses.rhythm.filter);
-        osc.start(time);
-        osc.stop(time + 0.24);
-        osc.onended = () => {
-          osc.disconnect();
-          env.disconnect();
-        };
-        this.meterPeaks.rhythm = Math.min(1, event.rhythm.velocity);
-      }
-
-      if (event.rhythm.clap && this.noiseBuffer) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const bp = this.ctx.createBiquadFilter();
-        bp.type = "bandpass";
-        bp.frequency.value = 1450;
-        bp.Q.value = 1.2;
-        const env = this.ctx.createGain();
-        env.gain.setValueAtTime(event.rhythm.velocity * 0.18, time);
-        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.13);
-        src.connect(bp);
-        bp.connect(env);
-        env.connect(this.buses.rhythm.filter);
-        src.start(time);
-        src.stop(time + 0.14);
-        src.onended = () => {
-          src.disconnect();
-          bp.disconnect();
-          env.disconnect();
-        };
-      }
-
-      if ((event.rhythm.hat || event.rhythm.shaker) && this.noiseBuffer) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const hp = this.ctx.createBiquadFilter();
-        hp.type = "highpass";
-        hp.frequency.value = event.rhythm.hat ? 6200 : 8800;
-        const env = this.ctx.createGain();
-        const peak = event.rhythm.velocity * (event.rhythm.hat ? 0.085 : 0.045);
-        env.gain.setValueAtTime(peak, time);
-        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
-        src.connect(hp);
-        hp.connect(env);
-        env.connect(this.buses.rhythm.filter);
-        src.start(time);
-        src.stop(time + 0.06);
-        src.onended = () => {
-          src.disconnect();
-          hp.disconnect();
-          env.disconnect();
-        };
-      }
-    }
   }
 
   playTouchNote(note: string, velocity = 0.7): void {
     if (!this.ctx) return;
     const freq = noteToFreq(note);
     const now = this.ctx.currentTime;
-    this.playSynthNote("melody", freq, now, 0.45, velocity * 0.22, "triangle", 0.006, 4500, 600);
+    this.playSynthNote(
+      "melody",
+      freq,
+      now,
+      0.45,
+      velocity * 0.22,
+      "sawtooth",
+      0.005,
+      4800,
+      450,
+      3.2
+    );
   }
 
   getMeterLevels(): Record<ChannelId, number> {
