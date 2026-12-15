@@ -24,9 +24,11 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 // 1. Art Institute of Chicago (CC0)
-async function fetchAIC(query: string, limit: number): Promise<ArtworkSummary[]> {
+async function fetchAIC(query: string, limit: number, pageNum = 1): Promise<ArtworkSummary[]> {
   try {
-    const page = query ? 1 : Math.floor(Math.random() * 35) + 1;
+    const page = query
+      ? pageNum
+      : ((Math.floor(Math.random() * 30) + pageNum) % 45) + 1;
     const url = new URL("https://api.artic.edu/api/v1/artworks/search");
     if (query) url.searchParams.set("q", query);
     url.searchParams.set("query[term][is_public_domain]", "true");
@@ -105,9 +107,11 @@ async function fetchAICById(id: string): Promise<ArtworkSummary | null> {
 }
 
 // 2. Cleveland Museum of Art (CC0)
-async function fetchCMA(query: string, limit: number): Promise<ArtworkSummary[]> {
+async function fetchCMA(query: string, limit: number, pageNum = 1): Promise<ArtworkSummary[]> {
   try {
-    const skip = query ? 0 : Math.floor(Math.random() * 400);
+    const skip = query
+      ? (pageNum - 1) * limit
+      : Math.floor(Math.random() * 400) + (pageNum - 1) * limit;
     const url = new URL("https://openaccess-api.clevelandart.org/api/artworks/");
     url.searchParams.set("cc0", "1");
     url.searchParams.set("has_image", "1");
@@ -363,11 +367,14 @@ async function fetchWikimediaById(pageId: string): Promise<ArtworkSummary | null
   }
 }
 
-export async function searchAllMuseums(query: string): Promise<ArtworkSummary[]> {
+export async function searchAllMuseums(
+  query: string,
+  page = 1
+): Promise<ArtworkSummary[]> {
   const q = query.trim();
   const [aic, cma, met, wiki] = await Promise.all([
-    fetchAIC(q, 10),
-    fetchCMA(q, 10),
+    fetchAIC(q, 10, page),
+    fetchCMA(q, 10, page),
     fetchMet(q, 6),
     fetchWikimedia(q, 8),
   ]);

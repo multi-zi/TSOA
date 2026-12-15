@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Search, Shuffle, X } from "lucide-react";
+import { Search, Shuffle, X, Loader2 } from "lucide-react";
 import { ArtworkSummary } from "@/types/artwork";
 
 export function MasonryGallery() {
@@ -10,31 +10,77 @@ export function MasonryGallery() {
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadingMoreRef = useRef(false);
 
   const loadArtworks = useCallback(async (searchQuery: string) => {
     setLoading(true);
+    setPage(1);
+    setHasMore(true);
     try {
       const url = searchQuery.trim()
-        ? `/api/artworks?q=${encodeURIComponent(searchQuery.trim())}`
-        : "/api/artworks";
+        ? `/api/artworks?q=${encodeURIComponent(searchQuery.trim())}&page=1`
+        : "/api/artworks?page=1";
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) throw new Error("Failed to load artworks");
       const data = await res.json();
-      setArtworks(Array.isArray(data.artworks) ? data.artworks : []);
+      const list = Array.isArray(data.artworks) ? data.artworks : [];
+      setArtworks(list);
+      setHasMore(list.length > 0);
     } catch {
       setArtworks([]);
+      setHasMore(false);
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMore || loading) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const nextPage = page + 1;
+    try {
+      const url = activeQuery.trim()
+        ? `/api/artworks?q=${encodeURIComponent(activeQuery.trim())}&page=${nextPage}`
+        : `/api/artworks?page=${nextPage}`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error("Failed to load more");
+      const data = await res.json();
+      const incoming: ArtworkSummary[] = Array.isArray(data.artworks)
+        ? data.artworks
+        : [];
+      if (incoming.length === 0) {
+        setHasMore(false);
+      } else {
+        setArtworks((prev) => {
+          const seen = new Set(prev.map((a) => a.id));
+          const fresh = incoming.filter((a) => !seen.has(a.id));
+          return [...prev, ...fresh];
+        });
+        setPage(nextPage);
+      }
+    } catch {
+      // Keep current list on transient error
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [activeQuery, hasMore, loading, page]);
+
   useEffect(() => {
     let active = true;
-    fetch("/api/artworks", { cache: "no-store" })
+    fetch("/api/artworks?page=1", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : Promise.reject()))
       .then((data) => {
         if (active) {
-          setArtworks(Array.isArray(data.artworks) ? data.artworks : []);
+          const list = Array.isArray(data.artworks) ? data.artworks : [];
+          setArtworks(list);
+          setHasMore(list.length > 0);
         }
       })
       .catch(() => {
@@ -47,6 +93,22 @@ export function MasonryGallery() {
       active = false;
     };
   }, []);
+
+  // Infinite scroll IntersectionObserver
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMore();
+        }
+      },
+      { rootMargin: "650px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loadMore]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,7 +126,7 @@ export function MasonryGallery() {
     <div className="min-h-screen bg-white text-[#202124]">
       {/* Google Arts & Culture inspired Header */}
       <header className="sticky top-0 z-30 border-b border-[#e8eaed] bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1680px] flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+        <div className="mx-auto flex max-w-[1760px] flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
           <div className="flex items-center justify-between">
             <Link
               href="/"
@@ -128,12 +190,16 @@ export function MasonryGallery() {
         </div>
       </header>
 
-      {/* Main Gallery Masonry */}
-      <main className="mx-auto max-w-[1680px] px-4 py-6 sm:px-8 sm:py-8">
+      {/* Main Gallery Masonry with larger tiles */}
+      <main className="mx-auto max-w-[1760px] px-4 py-6 sm:px-8 sm:py-8">
         {activeQuery && !loading && (
           <div className="mb-5 flex items-center justify-between border-b border-[#e8eaed] pb-3 text-sm text-[#5f6368]">
             <span>
-              Risultati per <strong className="font-medium text-[#202124]">&ldquo;{activeQuery}&rdquo;</strong> ({artworks.length} opere)
+              Risultati per{" "}
+              <strong className="font-medium text-[#202124]">
+                &ldquo;{activeQuery}&rdquo;
+              </strong>{" "}
+              ({artworks.length} opere)
             </span>
             <button
               type="button"
@@ -146,11 +212,11 @@ export function MasonryGallery() {
         )}
 
         {loading ? (
-          <div className="columns-2 gap-3 sm:columns-3 sm:gap-4 lg:columns-4 xl:columns-5">
-            {Array.from({ length: 15 }).map((_, i) => (
+          <div className="columns-1 gap-5 sm:columns-2 sm:gap-6 lg:columns-3 2xl:columns-4">
+            {Array.from({ length: 12 }).map((_, i) => (
               <div
                 key={i}
-                className="mb-3 break-inside-avoid animate-pulse rounded-sm bg-[#f1f3f4] sm:mb-4"
+                className="mb-5 break-inside-avoid animate-pulse rounded-sm bg-[#f1f3f4] sm:mb-6"
                 style={{
                   aspectRatio: i % 3 === 0 ? "0.75" : i % 2 === 0 ? "1.35" : "1",
                 }}
@@ -171,11 +237,26 @@ export function MasonryGallery() {
             </button>
           </div>
         ) : (
-          <div className="columns-2 gap-3 sm:columns-3 sm:gap-4 lg:columns-4 xl:columns-5">
-            {artworks.map((art) => (
-              <ArtworkTile key={art.id} artwork={art} />
-            ))}
-          </div>
+          <>
+            <div className="columns-1 gap-5 sm:columns-2 sm:gap-6 lg:columns-3 2xl:columns-4">
+              {artworks.map((art) => (
+                <ArtworkTile key={art.id} artwork={art} />
+              ))}
+            </div>
+
+            {/* Infinite scroll sentinel */}
+            <div
+              ref={sentinelRef}
+              className="flex h-24 items-center justify-center"
+            >
+              {loadingMore && (
+                <div className="flex items-center gap-2 text-xs text-[#5f6368]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Caricamento altre opere...</span>
+                </div>
+              )}
+            </div>
+          </>
         )}
       </main>
     </div>
@@ -191,7 +272,7 @@ function ArtworkTile({ artwork }: { artwork: ArtworkSummary }) {
   return (
     <Link
       href={`/artwork/${artwork.source}/${artwork.sourceId}`}
-      className="group relative mb-3 block break-inside-avoid overflow-hidden rounded-sm bg-[#f1f3f4] sm:mb-4"
+      className="group relative mb-5 block break-inside-avoid overflow-hidden rounded-sm bg-[#f1f3f4] sm:mb-6"
       style={{ aspectRatio: artwork.aspectRatio }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -213,14 +294,14 @@ function ArtworkTile({ artwork }: { artwork: ArtworkSummary }) {
       />
 
       {/* Google Arts & Culture style hover darken + Title & Artist */}
-      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/30 to-transparent p-4 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
-        <p className="line-clamp-2 text-sm font-medium leading-snug text-white">
+      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/30 to-transparent p-5 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
+        <p className="line-clamp-2 text-base font-medium leading-snug text-white">
           {artwork.title}
         </p>
         <p className="mt-1 line-clamp-1 text-xs text-zinc-200">
           {artwork.artist}
         </p>
-        <span className="mt-1.5 text-[10px] tracking-wide text-zinc-300/80 uppercase">
+        <span className="mt-2 text-[10px] tracking-wide text-zinc-300/80 uppercase">
           {artwork.museum}
         </span>
       </div>

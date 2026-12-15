@@ -3,10 +3,13 @@ import { searchAllMuseums } from "@/lib/museums";
 
 export async function GET(request: NextRequest) {
   const q = request.nextUrl.searchParams.get("q") || "";
-  const artworks = await searchAllMuseums(q);
+  const pageRaw = Number(request.nextUrl.searchParams.get("page") || "1");
+  const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
+
+  const artworks = await searchAllMuseums(q, page);
 
   return NextResponse.json(
-    { artworks },
+    { artworks, page },
     {
       headers: {
         "Cache-Control": q

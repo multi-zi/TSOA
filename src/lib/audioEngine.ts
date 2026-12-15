@@ -60,24 +60,27 @@ class SynesthesiaAudioEngine {
       return;
     }
 
-    this.masterLimiter = new Tone.Limiter(-1).toDestination();
+    this.masterLimiter = new Tone.Limiter(-3).toDestination();
+    const masterCompressor = new Tone.Compressor({
+      threshold: -18,
+      ratio: 3,
+      attack: 0.02,
+      release: 0.25,
+    }).connect(this.masterLimiter);
+    const masterBus = new Tone.Gain(0.36).connect(masterCompressor);
 
     if (!lightMode) {
       // Freeverb is synchronous (no async impulse response delay)
-      this.reverb = new Tone.Freeverb({ roomSize: 0.78, dampening: 3200 });
-      this.reverbGain = new Tone.Gain(mix.reverb * 0.65).connect(
-        this.masterLimiter
-      );
+      this.reverb = new Tone.Freeverb({ roomSize: 0.72, dampening: 3000 });
+      this.reverbGain = new Tone.Gain(mix.reverb * 0.45).connect(masterBus);
       this.reverb.connect(this.reverbGain);
 
       this.delay = new Tone.FeedbackDelay({
         delayTime: "8n.",
-        feedback: 0.28,
+        feedback: 0.24,
         wet: 1,
       });
-      this.delayGain = new Tone.Gain(mix.delay * 0.5).connect(
-        this.masterLimiter
-      );
+      this.delayGain = new Tone.Gain(mix.delay * 0.35).connect(masterBus);
       this.delay.connect(this.delayGain);
     }
 
@@ -90,9 +93,7 @@ class SynesthesiaAudioEngine {
     ];
     for (const id of ids) {
       const cfg = mix.channels[id];
-      const gain = new Tone.Gain(cfg.mute ? 0 : cfg.gain).connect(
-        this.masterLimiter
-      );
+      const gain = new Tone.Gain(cfg.mute ? 0 : cfg.gain).connect(masterBus);
       if (this.reverb && id !== "rhythm") {
         gain.connect(this.reverb);
       }
@@ -110,45 +111,54 @@ class SynesthesiaAudioEngine {
       this.channelNodes[id] = { gain, panner, filter, meter };
     }
 
-    // Primary reliable PolySynths (play immediately with zero network wait)
+    // Primary reliable PolySynths with generous headroom & polyphony caps (zero clipping)
     this.melodySynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "triangle" },
-      envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 1.0 },
+      envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 0.9 },
     }).connect(this.channelNodes.melody!.filter);
+    this.melodySynth.maxPolyphony = 6;
+    this.melodySynth.volume.value = -6;
 
     this.harmonySynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "sine" },
-      envelope: { attack: 0.08, decay: 0.5, sustain: 0.45, release: 1.4 },
+      envelope: { attack: 0.08, decay: 0.5, sustain: 0.4, release: 1.2 },
     }).connect(this.channelNodes.harmony!.filter);
+    this.harmonySynth.maxPolyphony = 6;
+    this.harmonySynth.volume.value = -12;
 
     this.stringsSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "sawtooth" },
-      envelope: { attack: 0.55, decay: 0.4, sustain: 0.75, release: 1.6 },
+      oscillator: { type: "triangle" },
+      envelope: { attack: 0.45, decay: 0.4, sustain: 0.65, release: 1.3 },
     }).connect(this.channelNodes.strings!.filter);
+    this.stringsSynth.maxPolyphony = 4;
+    this.stringsSynth.volume.value = -14;
 
     this.ambientSynth = new Tone.PolySynth(Tone.Synth, {
       oscillator: { type: "sine" },
-      envelope: { attack: 0.9, decay: 0.8, sustain: 0.85, release: 2.2 },
+      envelope: { attack: 0.85, decay: 0.7, sustain: 0.75, release: 1.8 },
     }).connect(this.channelNodes.ambient!.filter);
+    this.ambientSynth.maxPolyphony = 4;
+    this.ambientSynth.volume.value = -14;
 
     this.kickSynth = new Tone.MembraneSynth({
       pitchDecay: 0.04,
-      octaves: 4,
+      octaves: 3.5,
       oscillator: { type: "sine" },
-      envelope: { attack: 0.004, decay: 0.2, sustain: 0.01, release: 0.25 },
+      envelope: { attack: 0.004, decay: 0.18, sustain: 0.01, release: 0.22 },
     }).connect(this.channelNodes.rhythm!.filter);
+    this.kickSynth.volume.value = -8;
 
     this.hatSynth = new Tone.NoiseSynth({
       noise: { type: "pink" },
-      envelope: { attack: 0.002, decay: 0.05, sustain: 0 },
+      envelope: { attack: 0.002, decay: 0.045, sustain: 0 },
     }).connect(this.channelNodes.rhythm!.filter);
-    this.hatSynth.volume.value = -10;
+    this.hatSynth.volume.value = -16;
 
     this.shakerSynth = new Tone.NoiseSynth({
       noise: { type: "white" },
       envelope: { attack: 0.005, decay: 0.04, sustain: 0 },
     }).connect(this.channelNodes.rhythm!.filter);
-    this.shakerSynth.volume.value = -14;
+    this.shakerSynth.volume.value = -20;
 
     // Optional real Salamander Piano samples loaded in background
     try {
@@ -170,6 +180,7 @@ class SynesthesiaAudioEngine {
           this.samplerReady = false;
         },
       }).connect(this.channelNodes.melody!.filter);
+      this.pianoSampler.volume.value = -4;
     } catch {
       this.samplerReady = false;
     }
