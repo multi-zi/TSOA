@@ -31,6 +31,13 @@ import { AbletonConsole } from "./AbletonConsole";
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+function formatTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const searchParams = useSearchParams();
   const mixParam = searchParams.get("mix");
@@ -41,7 +48,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const seekRef = useRef<HTMLInputElement | null>(null);
   const stepTextRef = useRef<HTMLSpanElement | null>(null);
 
-  // Refs for 60fps animation with zero React re-renders
+  // Refs for smooth animation with zero React re-renders
   const currentStepRef = useRef(0);
   const activeEventRef = useRef<StepEvent | null>(null);
   const isPlayingRef = useRef(false);
@@ -49,7 +56,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   const [grid, setGrid] = useState<PixelGrid | null>(null);
   const [mix, setMix] = useState<MixState>(() => {
-    return decodeMixFromParam(mixParam) || createDefaultMixState(84);
+    return decodeMixFromParam(mixParam) || createDefaultMixState(114);
   });
   const [isPlaying, setIsPlaying] = useState(false);
   const [previewChannel, setPreviewChannel] = useState<ChannelId | null>(null);
@@ -97,11 +104,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       if (seekRef.current) {
         seekRef.current.value = String(step);
       }
-      if (stepTextRef.current && grid) {
-        stepTextRef.current.textContent = `${step + 1}/${grid.cols}`;
+      if (stepTextRef.current && score) {
+        const cur = formatTime(step * score.stepDurationSec);
+        const tot = formatTime(score.totalDurationSec);
+        stepTextRef.current.textContent = `${cur} / ${tot}`;
       }
     },
-    [grid]
+    [score]
   );
 
   useEffect(() => {
@@ -114,7 +123,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const img = imgRef.current;
     if (!img) return;
     try {
-      const extracted = extractImageGrid(img, 128, 48);
+      const extracted = extractImageGrid(img);
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {
@@ -143,8 +152,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     currentStepRef.current = 0;
     activeEventRef.current = null;
     if (seekRef.current) seekRef.current.value = "0";
-    if (stepTextRef.current && grid) {
-      stepTextRef.current.textContent = `1/${grid.cols}`;
+    if (stepTextRef.current && score) {
+      stepTextRef.current.textContent = `00:00 / ${formatTime(score.totalDurationSec)}`;
     }
     setIsPlaying(false);
   };
@@ -153,15 +162,17 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const nextStep = Number(e.target.value);
     currentStepRef.current = nextStep;
     audioEngine.seekToStep(nextStep);
-    if (stepTextRef.current && grid) {
-      stepTextRef.current.textContent = `${nextStep + 1}/${grid.cols}`;
+    if (stepTextRef.current && score) {
+      stepTextRef.current.textContent = `${formatTime(
+        nextStep * score.stepDurationSec
+      )} / ${formatTime(score.totalDurationSec)}`;
     }
     const canvas = overlayRef.current;
-    if (canvas && grid) {
+    if (canvas && score) {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const playX = ((nextStep + 0.5) / grid.cols) * canvas.width;
+        const playX = ((nextStep + 0.5) / score.steps.length) * canvas.width;
         ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -247,7 +258,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     }
 
     const step = currentStepRef.current;
-    const playX = ((step + 0.5) / grid.cols) * w;
+    const total = score?.steps.length || grid.cols;
+    const playX = ((step + 0.5) / total) * w;
     if (isPlayingRef.current || step > 0) {
       ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
       ctx.lineWidth = 1.5;
@@ -276,7 +288,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         ctx.globalAlpha = 1;
       }
     }
-  }, [grid, mix]);
+  }, [grid, mix, score?.steps.length]);
 
   useEffect(() => {
     drawOverlay();
@@ -430,7 +442,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
               ref={seekRef}
               type="range"
               min={0}
-              max={grid ? grid.cols - 1 : 95}
+              max={score ? score.steps.length - 1 : 255}
               defaultValue={0}
               disabled={!imageReady}
               onChange={handleSeek}
@@ -438,13 +450,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
               className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/25 accent-white"
             />
             <div className="flex items-center justify-between text-[10px] text-zinc-300">
-              <span className="font-mono">
-                {score
-                  ? `${score.rootNoteName} ${score.activeScale} · ${mix.bpm} BPM`
+              <span className="font-mono truncate">
+                {score && grid
+                  ? `${grid.electronicMood} · ${score.rootNoteName} ${score.activeScale} · ${mix.bpm} BPM`
                   : "Analisi..."}
               </span>
-              <span ref={stepTextRef} className="font-mono text-zinc-400">
-                1/{grid?.cols ?? 96}
+              <span ref={stepTextRef} className="font-mono text-zinc-400 shrink-0 ml-2">
+                00:00 / {score ? formatTime(score.totalDurationSec) : "00:00"}
               </span>
             </div>
           </div>

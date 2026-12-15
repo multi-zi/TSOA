@@ -30,9 +30,9 @@ const CHANNEL_ORDER: ChannelId[] = [
 ];
 
 const MELODY_INSTRUMENTS: Array<{ value: InstrumentPreset; label: string }> = [
-  { value: "piano", label: "Grand Piano (Sample)" },
-  { value: "harp", label: "Arpa" },
-  { value: "marimba", label: "Marimba" },
+  { value: "piano", label: "Resonant Pluck Synth" },
+  { value: "harp", label: "Warm Arp Lead" },
+  { value: "marimba", label: "Sub Sine Pluck" },
 ];
 
 export function AbletonConsole({
