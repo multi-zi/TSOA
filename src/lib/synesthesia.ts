@@ -54,6 +54,19 @@ export interface ChromaticBandSummary {
   avgLightness: number;
 }
 
+export interface DrumSignature {
+  meter: "ternary" | "binary" | "panoramic";
+  stepsPerBar: number;
+  bottomWeight: number;
+  centerWeight: number;
+  topAirWeight: number;
+  asymmetry: number;
+  cassaSteps: Set<number>;
+  snareSteps: Set<number>;
+  kickSteps: Set<number>;
+  hatSteps: Set<number>;
+}
+
 export interface PixelGrid {
   cols: number;
   rows: number;
@@ -69,6 +82,7 @@ export interface PixelGrid {
   p75Lightness: number; // 75th percentile lightness so kick adapts to dark paintings too
   p25Lightness: number; // 25th percentile lightness for bassline sensitivity
   chromaticProfile: Record<ChromaticChannelId, ChromaticBandSummary>;
+  drumSignature: DrumSignature;
   suggestedMappingMode: MappingMode;
   suggestedScale: Exclude<MusicalScale, "auto">;
   suggestedBpm: number;
@@ -717,6 +731,8 @@ export function extractImageGrid(img: HTMLImageElement): PixelGrid {
     suggestedMappingMode = "hybrid-arrangement";
   }
 
+  const drumSignature = buildDrumSignature(pixels, cols, rows, aspectRatio);
+
   return {
     cols,
     rows,
@@ -732,10 +748,154 @@ export function extractImageGrid(img: HTMLImageElement): PixelGrid {
     p75Lightness,
     p25Lightness,
     chromaticProfile,
+    drumSignature,
     suggestedMappingMode,
     suggestedScale,
     suggestedBpm,
     electronicMood,
+  };
+}
+
+function buildDrumSignature(
+  pixels: HslPixel[],
+  cols: number,
+  rows: number,
+  aspectRatio: number
+): DrumSignature {
+  const meter: DrumSignature["meter"] =
+    aspectRatio < 0.9 ? "ternary" : aspectRatio <= 1.25 ? "binary" : "panoramic";
+  const stepsPerBar = meter === "ternary" ? 12 : 16;
+
+  // Vertical zone weights across the entire painting
+  let bottomDark = 0;
+  let bottomTotal = 0;
+  let centerGray = 0;
+  let centerTotal = 0;
+  let topBright = 0;
+  let topTotal = 0;
+
+  // Horizontal asymmetry (left vs right + 4 quarters)
+  const quarterDark = [0, 0, 0, 0];
+  const quarterBright = [0, 0, 0, 0];
+  const quarterCells = [0, 0, 0, 0];
+
+  for (let y = 0; y < rows; y++) {
+    const yNorm = y / Math.max(1, rows - 1);
+    for (let x = 0; x < cols; x++) {
+      const px = pixels[y * cols + x];
+      const q = Math.min(3, Math.floor((x / cols) * 4));
+      quarterCells[q]++;
+      if (px.l <= 34) quarterDark[q]++;
+      if (px.l >= 66) quarterBright[q]++;
+
+      if (yNorm >= 0.66) {
+        bottomTotal++;
+        if (px.l <= 35) bottomDark++;
+      } else if (yNorm >= 0.33) {
+        centerTotal++;
+        if (px.s <= 26 && px.l > 26 && px.l <= 72) centerGray++;
+      } else {
+        topTotal++;
+        if (px.l >= 65) topBright++;
+      }
+    }
+  }
+
+  const bottomWeight = bottomDark / Math.max(1, bottomTotal);
+  const centerWeight = centerGray / Math.max(1, centerTotal);
+  const topAirWeight = topBright / Math.max(1, topTotal);
+
+  const leftDark = (quarterDark[0] + quarterDark[1]) / Math.max(1, quarterCells[0] + quarterCells[1]);
+  const rightDark = (quarterDark[2] + quarterDark[3]) / Math.max(1, quarterCells[2] + quarterCells[3]);
+  const leftBright = (quarterBright[0] + quarterBright[1]) / Math.max(1, quarterCells[0] + quarterCells[1]);
+  const rightBright = (quarterBright[2] + quarterBright[3]) / Math.max(1, quarterCells[2] + quarterCells[3]);
+  const asymmetry = Math.min(
+    1,
+    Math.abs(leftDark - rightDark) * 2.2 + Math.abs(leftBright - rightBright) * 1.8
+  );
+
+  const cassaSteps = new Set<number>();
+  const snareSteps = new Set<number>();
+  const kickSteps = new Set<number>();
+  const hatSteps = new Set<number>();
+
+  if (meter === "ternary") {
+    // Vertical painting: 12-step ternary pulse (3/4 or 6/8 feel)
+    if (bottomWeight > 0.04) cassaSteps.add(0);
+    if (bottomWeight > 0.16) cassaSteps.add(asymmetry > 0.3 ? 8 : 6);
+    if (bottomWeight > 0.32) cassaSteps.add(asymmetry > 0.25 ? 10 : 9);
+
+    if (centerWeight > 0.06) snareSteps.add(6);
+    if (centerWeight > 0.22) snareSteps.add(asymmetry > 0.3 ? 10 : 3);
+
+    if (topAirWeight > 0.08) kickSteps.add(asymmetry > 0.28 ? 4 : 3);
+    if (topAirWeight > 0.24) kickSteps.add(9);
+
+    if (topAirWeight > 0.06) {
+      for (const st of [0, 3, 6, 9]) hatSteps.add(st);
+      if (topAirWeight > 0.3) {
+        hatSteps.add(2);
+        hatSteps.add(8);
+      }
+    }
+  } else if (meter === "binary") {
+    // Square painting: 16-step balanced binary pulse
+    if (bottomWeight > 0.04) cassaSteps.add(0);
+    if (bottomWeight > 0.14) cassaSteps.add(8);
+    if (bottomWeight > 0.28) cassaSteps.add(asymmetry > 0.28 ? 10 : 4);
+    if (bottomWeight > 0.42) cassaSteps.add(12);
+
+    if (centerWeight > 0.06) {
+      snareSteps.add(4);
+      snareSteps.add(12);
+    }
+    if (centerWeight > 0.26 && asymmetry > 0.28) {
+      snareSteps.add(14);
+    }
+
+    if (topAirWeight > 0.08) kickSteps.add(asymmetry > 0.28 ? 6 : 2);
+    if (topAirWeight > 0.22) kickSteps.add(14);
+
+    if (topAirWeight > 0.06) {
+      for (const st of [0, 4, 8, 12]) hatSteps.add(st);
+      if (topAirWeight > 0.24) {
+        for (const st of [2, 6, 10, 14]) hatSteps.add(st);
+      }
+    }
+  } else {
+    // Horizontal / Panoramic painting: 16-step flowing forward pulse
+    if (bottomWeight > 0.04) cassaSteps.add(0);
+    if (bottomWeight > 0.12) cassaSteps.add(8);
+    if (bottomWeight > 0.22) cassaSteps.add(asymmetry > 0.25 ? 6 : 4);
+    if (bottomWeight > 0.34) cassaSteps.add(12);
+    if (bottomWeight > 0.48) cassaSteps.add(14);
+
+    if (centerWeight > 0.06) {
+      snareSteps.add(4);
+      snareSteps.add(12);
+    }
+    if (centerWeight > 0.2) snareSteps.add(asymmetry > 0.25 ? 11 : 10);
+
+    if (topAirWeight > 0.08) kickSteps.add(2);
+    if (topAirWeight > 0.18) kickSteps.add(asymmetry > 0.25 ? 10 : 6);
+    if (topAirWeight > 0.3) kickSteps.add(14);
+
+    if (topAirWeight > 0.06) {
+      for (const st of [0, 2, 4, 6, 8, 10, 12, 14]) hatSteps.add(st);
+    }
+  }
+
+  return {
+    meter,
+    stepsPerBar,
+    bottomWeight,
+    centerWeight,
+    topAirWeight,
+    asymmetry,
+    cassaSteps,
+    snareSteps,
+    kickSteps,
+    hatSteps,
   };
 }
 
@@ -1417,7 +1577,8 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
   const root = ((grid.dominantSemitone + mix.transpose) % 12 + 12) % 12;
   const scaleIntervals = SCALES[activeScale];
 
-  const stepsPerBar = 16;
+  const drumSig = grid.drumSignature;
+  const stepsPerBar = drumSig.stepsPerBar;
   const totalSteps = grid.totalBars * stepsPerBar;
   const stepDurationSec = 60 / mix.bpm / 4;
   const steps: StepEvent[] = [];
@@ -1469,6 +1630,27 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
     const fifthSemi = (root + scaleIntervals[(idx + 4) % scaleIntervals.length]) % 12;
     const seventhSemi = (root + scaleIntervals[(idx + 6) % scaleIntervals.length]) % 12;
     const chordSemis = [barRoot, thirdSemi, fifthSemi, seventhSemi];
+
+    // Bar-level achromatic energy (modulates dynamics & turnaround fills without breaking the global meter)
+    let barWhite = 0;
+    let barBlack = 0;
+    let barGray = 0;
+    let barCells = 0;
+    for (let x = xStart; x < xEnd; x++) {
+      for (let y = 0; y < grid.rows; y++) {
+        const px = grid.pixels[y * grid.cols + x];
+        barCells++;
+        if (matchesHsl(px, mix.channels.drums.hsl)) {
+          if (px.l > 68) barWhite++;
+          else if (px.l <= 32) barBlack++;
+          else barGray++;
+        }
+      }
+    }
+    const barWhiteR = barWhite / Math.max(1, barCells);
+    const barBlackR = barBlack / Math.max(1, barCells);
+    const barGrayR = barGray / Math.max(1, barCells);
+    const isTurnaround = b % 4 === 3;
 
     for (let s = 0; s < stepsPerBar; s++) {
       const globalStep = b * stepsPerBar + s;
@@ -1534,108 +1716,44 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         return best;
       };
 
-      // 1. BATTERIA — 5-column window (colX - 2 .. colX + 2):
-      //    Bianchi = Kick (punch), Neri = Cassa (sub), Grigi = Rullante
-      const drumWinStart = Math.max(0, colX - 2);
-      const drumWinEnd = Math.min(grid.cols - 1, colX + 2);
-      const winCols = drumWinEnd - drumWinStart + 1;
+      // 1. BATTERIA — Global proportion-based meter (ternary/binary/panoramic) + whole-painting weights
+      //    Neri = Cassa (bottomWeight), Grigi = Rullante (centerWeight), Bianchi = Kick & Hat (topAirWeight)
+      const cassa = drumSig.cassaSteps.has(s) && (barBlackR > 0.02 || s === 0);
+      const snare =
+        (drumSig.snareSteps.has(s) || (isTurnaround && s === stepsPerBar - 2 && barGrayR > 0.05)) &&
+        (barGrayR > 0.02 || drumSig.centerWeight > 0.12);
+      const kick = drumSig.kickSteps.has(s) && (barWhiteR > 0.02 || drumSig.topAirWeight > 0.12);
+      const hat = drumSig.hatSteps.has(s) && !kick && (barWhiteR > 0.015 || drumSig.topAirWeight > 0.1);
+      const shaker = drumSig.topAirWeight > 0.25 && s % 2 === 1 && barWhiteR > 0.08;
 
-      let curWhite = 0;
-      let curBlack = 0;
-      let curGray = 0;
-      let curDrumY = 0;
-      let curDrumCount = 0;
-      let winWhiteAcc = 0;
-      let winBlackAcc = 0;
-      let winGrayAcc = 0;
-      let maxDrumContrast = 0;
-
-      for (let wx = drumWinStart; wx <= drumWinEnd; wx++) {
-        let wPrevL = -1;
-        for (let y = 0; y < grid.rows; y++) {
-          const px = grid.pixels[y * grid.cols + wx];
-          const c = wPrevL >= 0 ? Math.abs(px.l - wPrevL) : 0;
-          wPrevL = px.l;
-
-          if (matchesHsl(px, mix.channels.drums.hsl)) {
-            if (px.l > 68) {
-              winWhiteAcc++;
-              if (wx === colX) curWhite++;
-            } else if (px.l <= 32) {
-              winBlackAcc++;
-              if (wx === colX) curBlack++;
-            } else {
-              winGrayAcc++;
-              if (wx === colX) curGray++;
-            }
-            if (wx === colX) {
-              curDrumY += y / (grid.rows - 1);
-              curDrumCount++;
-              if (c > maxDrumContrast) maxDrumContrast = c;
-            }
-          }
-        }
-      }
-
-      if (curDrumCount > 0 || winWhiteAcc + winBlackAcc + winGrayAcc > 0) {
-        const totalRows = grid.rows;
-        const curWhiteR = curWhite / totalRows;
-        const curBlackR = curBlack / totalRows;
-        const curGrayR = curGray / totalRows;
-        const avgWhiteR = winWhiteAcc / (winCols * totalRows);
-        const avgBlackR = winBlackAcc / (winCols * totalRows);
-        const avgGrayR = winGrayAcc / (winCols * totalRows);
-
-        const gap = globalStep - lastTriggerStep.drums;
-        // Kick (Bianchi): peaks or rhythmic white presence across the 5-col window
-        const kick =
-          curWhiteR > 0.04 &&
-          (curWhiteR >= avgWhiteR * 1.04 || maxDrumContrast > 16) &&
-          gap >= 2;
-        // Cassa (Neri): peaks or rhythmic black presence across the 5-col window
-        const cassa =
-          curBlackR > 0.05 &&
-          (curBlackR >= avgBlackR * 1.04 || s === 0) &&
-          gap >= 2;
-        // Rullante (Grigi): mid-gray presence/contrast across the 5-col window
-        const snare =
-          curGrayR > 0.06 &&
-          (curGrayR >= avgGrayR * 1.03 || maxDrumContrast > 14) &&
-          gap >= 2;
-        const hat = curWhiteR > 0.08 && !kick && s % 2 === 0;
-
-        if (kick || cassa || snare || hat) {
-          const vel = Math.min(
-            1,
-            0.46 + (maxDrumContrast / 55) * 0.35 + ((curWhite + curBlack + curGray) / totalRows) * 0.25
-          );
-          lastTriggerStep.drums = globalStep;
-          orchestra.push({
+      if (cassa || kick || snare || hat || shaker) {
+        const localEnergy = Math.min(1, (barBlackR + barGrayR + barWhiteR) * 1.4);
+        const vel = Math.min(1, 0.48 + localEnergy * 0.45);
+        orchestra.push({
+          channel: "drums",
+          kind: "drums",
+          note: midiToNote(36 + barRoot),
+          velocity: vel,
+          durationSec: stepDurationSec,
+          cutoff: colAutoLpf,
+          resonance: 1,
+          panOffset: 0,
+          lightness: colAvgLightness,
+          saturation: 5,
+          kick,
+          cassa,
+          kickAccent: s === 0 || s === Math.floor(stepsPerBar / 2),
+          snare,
+          hat,
+          shaker,
+        });
+        if (cassa || kick || snare) {
+          activePoints.push({
             channel: "drums",
-            kind: "drums",
-            note: midiToNote(36 + barRoot),
-            velocity: vel,
-            durationSec: stepDurationSec,
-            cutoff: colAutoLpf,
-            resonance: 1,
-            panOffset: 0,
-            lightness: colAvgLightness,
-            saturation: 5,
-            kick,
-            cassa,
-            kickAccent: maxDrumContrast > 24 || s === 0,
-            snare,
-            hat,
-            shaker: curWhiteR > 0.16 && s % 2 === 1,
+            yNorm: cassa ? 0.82 : snare ? 0.5 : 0.2,
+            color: "#f8fafc",
+            intensity: vel,
           });
-          if (kick || cassa || snare) {
-            activePoints.push({
-              channel: "drums",
-              yNorm: curDrumCount > 0 ? curDrumY / curDrumCount : 0.5,
-              color: "#f8fafc",
-              intensity: vel,
-            });
-          }
         }
       }
 
