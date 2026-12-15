@@ -128,12 +128,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {
-        setMix(
-          createDefaultMixState(
-            extracted.suggestedBpm,
-            extracted.suggestedMappingMode
-          )
-        );
+        setMix(createDefaultMixState(extracted.suggestedBpm));
       }
     } catch {
       setImageError(true);
@@ -191,7 +186,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   const handleResetMix = () => {
     if (!grid) return;
-    setMix(createDefaultMixState(grid.suggestedBpm, grid.suggestedMappingMode));
+    setMix(createDefaultMixState(grid.suggestedBpm));
   };
 
   const handleToggleFullscreen = async () => {

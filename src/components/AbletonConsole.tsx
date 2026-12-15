@@ -5,13 +5,11 @@ import { ChevronRight, ChevronLeft, RotateCcw, Sliders, Eye } from "lucide-react
 import {
   ChannelConfig,
   ChannelId,
-  InstrumentPreset,
-  MappingMode,
   MixState,
   MusicalScale,
 } from "@/types/artwork";
 import { audioEngine } from "@/lib/audioEngine";
-import { getVisibleChannels } from "@/lib/synesthesia";
+import { ORCHESTRAL_CHANNEL_ORDER } from "@/lib/synesthesia";
 
 interface AbletonConsoleProps {
   mix: MixState;
@@ -23,18 +21,6 @@ interface AbletonConsoleProps {
   activeScale: string;
 }
 
-const MELODY_INSTRUMENTS: Array<{ value: InstrumentPreset; label: string }> = [
-  { value: "piano", label: "Resonant Pluck Synth" },
-  { value: "harp", label: "Warm Arp Lead" },
-  { value: "marimba", label: "FM Glass Bell" },
-];
-
-const MAPPING_MODES: Array<{ value: MappingMode; label: string }> = [
-  { value: "spatial-staff", label: "Orchestrazione (Pentagramma Y)" },
-  { value: "pure-synesthesia", label: "Sinestesia Pura (Hue → Nota)" },
-  { value: "hybrid-arrangement", label: "Arrangiamento Ibrido" },
-  { value: "electronic-legacy", label: "Elettronica Classica (5 Bus)" },
-];
 
 export function AbletonConsole({
   mix,
@@ -47,17 +33,31 @@ export function AbletonConsole({
 }: AbletonConsoleProps) {
   const [open, setOpen] = useState(false);
   const meterRefs = React.useRef<Partial<Record<ChannelId, HTMLDivElement | null>>>({});
-  const visibleChannels = getVisibleChannels(mix.mappingMode);
+  const lpfSliderRefs = React.useRef<Partial<Record<ChannelId, HTMLInputElement | null>>>({});
+  const lpfTextRefs = React.useRef<Partial<Record<ChannelId, HTMLSpanElement | null>>>({});
+  const visibleChannels = ORCHESTRAL_CHANNEL_ORDER;
 
   useEffect(() => {
     if (!open) return;
     let raf = 0;
     const tick = () => {
       const levels = audioEngine.getMeterLevels();
+      const liveLpf = audioEngine.getLiveLpf();
       for (const id of visibleChannels) {
         const el = meterRefs.current[id];
         if (el) {
           el.style.width = `${Math.round((levels[id] || 0) * 100)}%`;
+        }
+        const hz = liveLpf[id];
+        if (hz) {
+          const slider = lpfSliderRefs.current[id];
+          if (slider && document.activeElement !== slider) {
+            slider.value = String(hz);
+          }
+          const txt = lpfTextRefs.current[id];
+          if (txt) {
+            txt.textContent = hz >= 1000 ? `${(hz / 1000).toFixed(1)}k` : String(hz);
+          }
         }
       }
       raf = requestAnimationFrame(tick);
@@ -140,29 +140,6 @@ export function AbletonConsole({
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs">
-            {/* Orchestration / Mapping Mode */}
-            <label className="flex items-center gap-2 text-zinc-400">
-              <span className="font-mono text-[11px]">MODO</span>
-              <select
-                value={mix.mappingMode}
-                onChange={(e) => {
-                  const nextMode = e.target.value as MappingMode;
-                  onChange({
-                    ...mix,
-                    mappingMode: nextMode,
-                    sidechainDepth: nextMode === "electronic-legacy" ? 0.65 : 0.3,
-                  });
-                }}
-                className="rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-amber-300 outline-none cursor-pointer"
-              >
-                {MAPPING_MODES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
             {/* BPM */}
             <label className="flex items-center gap-2 text-zinc-400">
               <span className="font-mono text-[11px]">BPM</span>
@@ -272,14 +249,8 @@ export function AbletonConsole({
           </div>
         </div>
 
-        {/* Dynamic Channel Strips (5 Legacy or 8 Chromatic Orchestral) */}
-        <div
-          className={`grid gap-2.5 overflow-x-auto px-4 py-3.5 ${
-            visibleChannels.length === 5
-              ? "grid-cols-5"
-              : "grid-cols-4 xl:grid-cols-8"
-          }`}
-        >
+        {/* 8 Chromatic Orchestral Channel Strips */}
+        <div className="grid grid-cols-4 gap-2.5 overflow-x-auto px-4 py-3.5 xl:grid-cols-8">
           {visibleChannels.map((id) => {
             const ch = mix.channels[id];
             const isPreviewing = previewChannel === id;
@@ -346,25 +317,6 @@ export function AbletonConsole({
                   </div>
                 </div>
 
-                {/* Instrument selector for Melody */}
-                {id === "melody" && (
-                  <select
-                    value={ch.instrument}
-                    onChange={(e) =>
-                      updateChannel(id, {
-                        instrument: e.target.value as InstrumentPreset,
-                      })
-                    }
-                    className="mt-2 w-full rounded border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 outline-none cursor-pointer"
-                  >
-                    {MELODY_INSTRUMENTS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
                 {/* Gain + VU Meter + Pan + Filter */}
                 <div className="mt-2.5 space-y-1.5 text-[10px] text-zinc-400">
                   <div className="flex items-center gap-2">
@@ -402,6 +354,9 @@ export function AbletonConsole({
                   <div className="flex items-center gap-2">
                     <span className="w-7 font-mono">LPF</span>
                     <input
+                      ref={(el) => {
+                        lpfSliderRefs.current[id] = el;
+                      }}
                       type="range"
                       min={250}
                       max={16000}
@@ -412,7 +367,12 @@ export function AbletonConsole({
                       }
                       className="flex-1 accent-zinc-400 cursor-pointer"
                     />
-                    <span className="w-9 text-right font-mono text-zinc-400">
+                    <span
+                      ref={(el) => {
+                        lpfTextRefs.current[id] = el;
+                      }}
+                      className="w-9 text-right font-mono text-zinc-400"
+                    >
                       {ch.filterFreq >= 1000
                         ? `${(ch.filterFreq / 1000).toFixed(1)}k`
                         : ch.filterFreq}

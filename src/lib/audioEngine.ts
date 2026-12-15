@@ -51,11 +51,16 @@ class ElectronicWebAudioEngine {
   private delayNode: DelayNode | null = null;
   private delayFeedback: GainNode | null = null;
   private delaySend: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private buses: Partial<Record<ChannelId, ChannelBus>> = {};
   private meterPeaks: Record<ChannelId, number> = Object.fromEntries(
     ALL_CHANNEL_IDS.map((id) => [id, 0])
+  ) as Record<ChannelId, number>;
+  private liveLpf: Record<ChannelId, number> = Object.fromEntries(
+    ALL_CHANNEL_IDS.map((id) => [id, 5000])
   ) as Record<ChannelId, number>;
 
   private currentScore: CompiledScore | null = null;
@@ -97,14 +102,14 @@ class ElectronicWebAudioEngine {
     }
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -14;
-    this.compressor.knee.value = 14;
-    this.compressor.ratio.value = 3.5;
-    this.compressor.attack.value = 0.006;
-    this.compressor.release.value = 0.18;
+    this.compressor.threshold.value = -18;
+    this.compressor.knee.value = 12;
+    this.compressor.ratio.value = 6;
+    this.compressor.attack.value = 0.004;
+    this.compressor.release.value = 0.16;
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.65;
+    this.masterGain.gain.value = 0.5;
     this.compressor.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
@@ -113,25 +118,51 @@ class ElectronicWebAudioEngine {
     this.sidechainDuckBus.gain.value = 1.0;
     this.sidechainDuckBus.connect(this.compressor);
 
-    // Tempo-synced dotted-eighth stereo echo
+    // Tempo-synced dotted-eighth stereo echo + real stereo room/hall ConvolverNode reverb
     if (!lightMode) {
       this.delayNode = ctx.createDelay(1.0);
       this.delayNode.delayTime.value = (60 / mix.bpm) * 0.75;
       this.delayFeedback = ctx.createGain();
-      this.delayFeedback.gain.value = 0.3;
+      this.delayFeedback.gain.value = 0.28;
       this.delaySend = ctx.createGain();
-      this.delaySend.gain.value = mix.delay * 0.45;
+      this.delaySend.gain.value = mix.delay * 0.38;
 
       const delayFilter = ctx.createBiquadFilter();
-      delayFilter.type = "bandpass";
-      delayFilter.frequency.value = 1600;
-      delayFilter.Q.value = 0.7;
+      delayFilter.type = "lowpass";
+      delayFilter.frequency.value = 1800;
 
       this.delaySend.connect(this.delayNode);
       this.delayNode.connect(delayFilter);
       delayFilter.connect(this.delayFeedback);
       this.delayFeedback.connect(this.delayNode);
       delayFilter.connect(this.sidechainDuckBus);
+
+      // Stereo acoustic room/hall impulse response (1.2s warm decay, normalized to prevent clipping)
+      const irLen = Math.floor(ctx.sampleRate * 1.2);
+      const irBuf = ctx.createBuffer(2, irLen, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const chData = irBuf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < irLen; i++) {
+          const decay = Math.pow(1 - i / irLen, 2.8);
+          const white = Math.random() * 2 - 1;
+          lp = lp * 0.72 + white * 0.28; // warm air damping
+          chData[i] = lp * decay * 0.14;
+        }
+      }
+      this.reverbNode = ctx.createConvolver();
+      this.reverbNode.buffer = irBuf;
+
+      const reverbFilter = ctx.createBiquadFilter();
+      reverbFilter.type = "lowpass";
+      reverbFilter.frequency.value = 3200;
+
+      this.reverbSend = ctx.createGain();
+      this.reverbSend.gain.value = mix.reverb * 0.26;
+
+      this.reverbSend.connect(this.reverbNode);
+      this.reverbNode.connect(reverbFilter);
+      reverbFilter.connect(this.compressor);
     }
 
     const bufLen = Math.floor(ctx.sampleRate * 0.25);
@@ -176,6 +207,9 @@ class ElectronicWebAudioEngine {
       if (this.delaySend && delayTargets.has(id)) {
         gain.connect(this.delaySend);
       }
+      if (this.reverbSend && id !== "blue" && id !== "strings") {
+        gain.connect(this.reverbSend);
+      }
 
       this.buses[id] = { gain, filter, panner };
     }
@@ -195,7 +229,14 @@ class ElectronicWebAudioEngine {
         0.05
       );
       this.delaySend.gain.setTargetAtTime(
-        Math.min(0.5, mix.delay * 0.45 + mix.reverb * 0.15),
+        Math.min(0.45, mix.delay * 0.38),
+        now,
+        0.05
+      );
+    }
+    if (this.reverbSend) {
+      this.reverbSend.gain.setTargetAtTime(
+        Math.min(0.35, mix.reverb * 0.26),
         now,
         0.05
       );
@@ -289,12 +330,14 @@ class ElectronicWebAudioEngine {
     duration: number,
     peakGain: number,
     type: OscillatorType,
-    attack = 0.006,
+    attack = 0.008,
     filterSweepStart?: number,
     filterSweepEnd?: number,
-    resonance = 2.4,
+    resonance = 1.8,
     detuneCents = 0,
-    panOffset = 0
+    panOffset = 0,
+    vibratoDepthCents = 0,
+    vibratoRateHz = 5.2
   ): void {
     if (!this.ctx) return;
     const bus = this.buses[busId];
@@ -308,9 +351,25 @@ class ElectronicWebAudioEngine {
       osc.detune.setValueAtTime(detuneCents, time);
     }
 
+    let lfoOsc: OscillatorNode | null = null;
+    let lfoGain: GainNode | null = null;
+    if (vibratoDepthCents > 0 && duration > 0.16) {
+      lfoOsc = this.ctx.createOscillator();
+      lfoGain = this.ctx.createGain();
+      lfoOsc.type = "sine";
+      lfoOsc.frequency.setValueAtTime(vibratoRateHz, time);
+      lfoGain.gain.setValueAtTime(0, time);
+      lfoGain.gain.linearRampToValueAtTime(vibratoDepthCents, time + Math.min(0.18, duration * 0.35));
+      lfoOsc.connect(lfoGain);
+      lfoGain.connect(osc.detune);
+      lfoOsc.start(time);
+      lfoOsc.stop(time + duration + 0.06);
+    }
+
     env.gain.setValueAtTime(0.0001, time);
     env.gain.linearRampToValueAtTime(peakGain, time + attack);
-    env.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0001, peakGain * 0.32), time + duration * 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0001, time + duration + 0.03);
 
     let lastNode: AudioNode = osc;
     let extraFilter: BiquadFilterNode | null = null;
@@ -323,7 +382,7 @@ class ElectronicWebAudioEngine {
       extraFilter.frequency.setValueAtTime(filterSweepStart, time);
       extraFilter.frequency.exponentialRampToValueAtTime(
         Math.max(110, filterSweepEnd),
-        time + Math.min(duration * 0.85, 0.32)
+        time + Math.min(duration * 0.9, 0.38)
       );
       lastNode.connect(extraFilter);
       lastNode = extraFilter;
@@ -341,10 +400,12 @@ class ElectronicWebAudioEngine {
 
     lastNode.connect(bus.filter);
     osc.start(time);
-    osc.stop(time + duration + 0.04);
+    osc.stop(time + duration + 0.06);
 
     osc.onended = () => {
       osc.disconnect();
+      lfoOsc?.disconnect();
+      lfoGain?.disconnect();
       extraFilter?.disconnect();
       env.disconnect();
       extraPan?.disconnect();
@@ -470,110 +531,125 @@ class ElectronicWebAudioEngine {
     stepDur: number
   ): void {
     const busId = ev.channel;
+    const humanize = (rangeSec = 0.008) => (Math.random() - 0.5) * 2 * rangeSec;
+    const velHuman = ev.velocity * (0.93 + Math.random() * 0.12);
+
     if (ev.kind === "drums") {
       // Cassa (Neri): deep sub/body kick with sidechain ducking
       if (ev.cassa) {
-        this.triggerPunchyKick(time, ev.velocity, Boolean(ev.kickAccent), "drums");
+        this.triggerPunchyKick(time, velHuman, Boolean(ev.kickAccent), "drums");
       }
-      // Kick (Bianchi): punchy mid-high transient kick
+      // Kick (Bianchi): warm punchy mid transient
       if (ev.kick) {
-        this.playSynthNote(
-          "drums",
-          240,
-          time,
-          0.075,
-          ev.velocity * 0.52,
-          "triangle",
-          0.002,
-          2800,
-          95,
-          1.8
-        );
+        this.playSynthNote("drums", 210, time, 0.075, velHuman * 0.44, "triangle", 0.002, 2200, 90, 1.4);
       }
-      // Rullante (Grigi)
+      // Rullante (Grigi): warm snare body + soft room brush noise
       if (ev.snare) {
-        this.playSynthNote("drums", 185, time, 0.09, ev.velocity * 0.28, "triangle", 0.002, 950, 140, 1.5);
-        this.triggerNoiseBurst("drums", time, "bandpass", 1900, 1.1, ev.velocity * 0.22, 0.14);
+        const t = time + humanize(0.004);
+        this.playSynthNote("drums", 175, t, 0.095, velHuman * 0.24, "triangle", 0.002, 850, 130, 1.2);
+        this.triggerNoiseBurst("drums", t, "bandpass", 1650, 0.9, velHuman * 0.17, 0.14);
       }
       if (ev.tom) {
-        const tomFreq = ev.note ? noteToFreq(ev.note) * 2 : 130;
-        this.playSynthNote("drums", tomFreq, time, 0.16, ev.velocity * 0.32, "sine", 0.003, 600, 90, 2.0);
+        const tomFreq = ev.note ? noteToFreq(ev.note) * 2 : 125;
+        this.playSynthNote("drums", tomFreq, time, 0.17, velHuman * 0.28, "sine", 0.003, 520, 85, 1.6);
       }
       if (ev.clap) {
-        this.triggerNoiseBurst("drums", time, "bandpass", 1550, 1.3, ev.velocity * 0.22, 0.14);
+        this.triggerNoiseBurst("drums", time, "bandpass", 1400, 1.1, velHuman * 0.18, 0.13);
       }
       if (ev.openHat || ev.hat || ev.shaker) {
-        const freq = ev.openHat ? 5800 : ev.hat ? 7000 : 9200;
-        const decay = ev.openHat ? 0.13 : 0.048;
-        const peak = ev.velocity * (ev.openHat ? 0.12 : ev.hat ? 0.07 : 0.045);
-        this.triggerNoiseBurst("drums", time, "highpass", freq, 0.7, peak, decay);
+        const t = time + humanize(0.005);
+        const freq = ev.openHat ? 4800 : ev.hat ? 5800 : 7200;
+        const decay = ev.openHat ? 0.14 : 0.045;
+        const peak = velHuman * (ev.openHat ? 0.09 : ev.hat ? 0.055 : 0.035);
+        this.triggerNoiseBurst("drums", t, "highpass", freq, 0.6, peak, decay);
       }
       return;
     }
 
     if (ev.kind === "bass" && ev.note) {
-      const vel = ev.velocity * 0.28;
-      const softAttack = ev.lightness < 32 ? 0.022 : 0.005;
-      this.playSynthNote(busId, noteToFreq(ev.note), time, ev.durationSec, vel * 0.82, "sawtooth", softAttack, ev.cutoff, 140, ev.resonance);
+      // Warm upright/analog bass: triangle body + sine sub (no harsh buzzy sawtooth)
+      const vel = velHuman * 0.3;
+      const softAttack = ev.lightness < 35 ? 0.024 : 0.008;
+      this.playSynthNote(busId, noteToFreq(ev.note), time, ev.durationSec, vel * 0.85, "triangle", softAttack, Math.min(1800, ev.cutoff), 130, 1.8);
       if (ev.subNote) {
-        this.playSynthNote(busId, noteToFreq(ev.subNote), time, ev.durationSec, vel * 0.75, "sine", 0.006);
+        this.playSynthNote(busId, noteToFreq(ev.subNote), time, ev.durationSec, vel * 0.78, "sine", 0.01);
       }
       return;
     }
 
     if (ev.kind === "winds" && ev.note) {
+      const t = time + humanize(0.009);
       const freq = noteToFreq(ev.note);
-      const vel = ev.velocity * 0.19;
-      // Brass/woodwind swell: soft attack + warm sawtooth/triangle pair + breath noise
-      this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.7, "sawtooth", 0.065, ev.cutoff * 0.4, ev.cutoff, 1.8, 4, ev.panOffset);
-      this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.55, "triangle", 0.055, undefined, undefined, 1, -4, ev.panOffset);
-      this.triggerNoiseBurst(busId, time, "bandpass", 2400, 1.6, vel * 0.09, Math.min(0.18, ev.durationSec * 0.4));
+      const vel = velHuman * 0.2;
+      const warmCutoff = Math.min(2800, ev.cutoff);
+      // Warm woodwind/horn: triangle core + soft filtered sawtooth + breath + expressive vibrato
+      this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.75, "triangle", 0.075, warmCutoff * 0.45, warmCutoff, 1.2, 0, ev.panOffset, 12, 5.1);
+      this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.32, "sawtooth", 0.085, warmCutoff * 0.35, warmCutoff * 0.85, 1.4, 3, ev.panOffset);
+      this.triggerNoiseBurst(busId, t, "bandpass", 1900, 1.4, vel * 0.05, Math.min(0.16, ev.durationSec * 0.35));
       return;
     }
 
-    if (ev.kind === "orchestral_strings" && ev.note) {
-      const freq = noteToFreq(ev.note);
-      const vel = ev.velocity * 0.16;
+    if (ev.kind === "orchestral_strings") {
+      const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
+      const vel = (velHuman * 0.14) / Math.sqrt(Math.max(1, noteList.length));
       const isStaccato = ev.saturation > 58;
-      const attack = isStaccato ? 0.014 : 0.14;
-      this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.65, "sawtooth", attack, ev.cutoff, 480, 1.4, 8, ev.panOffset);
-      this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.65, "sawtooth", attack, ev.cutoff * 0.9, 440, 1.4, -8, -ev.panOffset);
-      return;
-    }
-
-    if (ev.kind === "guitar" && ev.note) {
-      const freq = noteToFreq(ev.note);
-      const vel = ev.velocity * 0.21;
-      this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.72, "triangle", 0.003, ev.cutoff * 1.2, 340, 2.8, 0, ev.panOffset);
-      this.playSynthNote(busId, freq * 2, time, ev.durationSec * 0.45, vel * 0.26, "sawtooth", 0.002, ev.cutoff, 280, 2.0, 3, ev.panOffset);
-      return;
-    }
-
-    if (ev.kind === "keys" && ev.note) {
-      const freq = noteToFreq(ev.note);
-      const vel = ev.velocity * 0.17;
-      if (ev.lightness > 68) {
-        // Crystalline FM bell
-        this.playSynthNote(busId, freq, time, ev.durationSec * 0.85, vel, "sine", 0.003, undefined, undefined, 1, 0, ev.panOffset);
-        this.playSynthNote(busId, freq * 3, time, ev.durationSec * 0.25, vel * 0.28, "sine", 0.002, undefined, undefined, 1, 0, -ev.panOffset);
-      } else {
-        this.playSynthNote(busId, freq, time, ev.durationSec, vel * 0.78, "sawtooth", 0.004, ev.cutoff, 380, ev.resonance, 5, ev.panOffset);
-        this.playSynthNote(busId, freq, time, ev.durationSec * 0.75, vel * 0.42, "triangle", 0.004, undefined, undefined, 1, -5, -ev.panOffset);
+      const attack = isStaccato ? 0.025 : 0.18;
+      const warmCutoff = Math.min(3200, ev.cutoff);
+      for (const n of noteList) {
+        const t = time + humanize(0.01);
+        const freq = noteToFreq(n);
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.65, "triangle", attack, warmCutoff, 420, 1.1, 6, ev.panOffset);
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.4, "sawtooth", attack, warmCutoff * 0.8, 360, 1.2, -7, -ev.panOffset);
       }
       return;
     }
 
+    if (ev.kind === "guitar") {
+      const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
+      const vel = (velHuman * 0.19) / Math.sqrt(Math.max(1, noteList.length));
+      const warmCutoff = Math.min(3600, ev.cutoff);
+      noteList.forEach((n, idx) => {
+        const freq = noteToFreq(n);
+        const strumTime = time + idx * 0.022 + humanize(0.005);
+        this.playSynthNote(busId, freq, strumTime, ev.durationSec, vel * 0.72, "triangle", 0.004, warmCutoff, 280, 1.8, 0, ev.panOffset);
+        this.playSynthNote(busId, freq, strumTime, ev.durationSec * 0.9, vel * 0.4, "sine", 0.003, undefined, undefined, 1, 2, ev.panOffset);
+        this.triggerNoiseBurst(busId, strumTime, "bandpass", 2200, 1.5, vel * 0.06, 0.015);
+      });
+      return;
+    }
+
+    if (ev.kind === "keys") {
+      const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
+      const vel = (velHuman * 0.17) / Math.sqrt(Math.max(1, noteList.length));
+      const warmCutoff = Math.min(4200, ev.cutoff);
+      noteList.forEach((n, idx) => {
+        const t = time + idx * 0.008 + humanize(0.005);
+        const freq = noteToFreq(n);
+        if (ev.lightness > 68) {
+          this.playSynthNote(busId, freq, t, ev.durationSec * 0.9, vel * 0.85, "sine", 0.004, undefined, undefined, 1, 0, ev.panOffset);
+          this.playSynthNote(busId, freq * 2, t, ev.durationSec * 0.35, vel * 0.22, "triangle", 0.003, warmCutoff, 420, 1.0, 2, -ev.panOffset);
+        } else {
+          this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.82, "sine", 0.005, undefined, undefined, 1, 0, ev.panOffset);
+          this.playSynthNote(busId, freq, t, ev.durationSec * 0.7, vel * 0.45, "triangle", 0.004, warmCutoff, 340, 1.4, 3, -ev.panOffset);
+        }
+      });
+      return;
+    }
+
     if (ev.kind === "choir_pad" && ev.notes) {
-      const attack = ev.stab ? 0.008 : 0.32;
-      const vel = (ev.velocity * (ev.stab ? 0.2 : 0.16)) / ev.notes.length;
+      const attack = ev.stab ? 0.014 : 0.38;
+      const vel = (velHuman * (ev.stab ? 0.17 : 0.14)) / Math.sqrt(ev.notes.length);
+      const warmCutoff = Math.min(2800, ev.cutoff);
       for (const n of ev.notes) {
-        this.playSynthNote(busId, noteToFreq(n), time, ev.durationSec, vel, "sawtooth", attack, ev.cutoff, 360, 2.0);
+        const f = noteToFreq(n);
+        this.playSynthNote(busId, f, time, ev.durationSec, vel * 0.68, "triangle", attack, warmCutoff, 340, 1.3, 4, 0);
+        this.playSynthNote(busId, f, time, ev.durationSec, vel * 0.35, "sawtooth", attack, warmCutoff * 0.75, 280, 1.3, -5, 0);
       }
       return;
     }
 
     if (ev.kind === "pad" && ev.notes) {
-      const vel = (ev.velocity * 0.14) / ev.notes.length;
+      const vel = (velHuman * 0.12) / Math.sqrt(ev.notes.length);
       for (const n of ev.notes) {
         this.playSynthNote(busId, noteToFreq(n), time, stepDur * 28, vel, "sine", 0.6, ev.cutoff, 280, 1.0);
       }
@@ -587,6 +663,24 @@ class ElectronicWebAudioEngine {
   ): void {
     const mix = this.currentMix;
     if (!mix) return;
+
+    if (event.colAutoLpf !== undefined) {
+      for (const id of ALL_CHANNEL_IDS) {
+        const bus = this.buses[id];
+        const cfg = mix.channels[id];
+        if (!bus || !cfg) continue;
+        const cap = cfg.filterFreq;
+        const scaled =
+          id === "blue"
+            ? Math.round(event.colAutoLpf * 0.45)
+            : id === "drums"
+            ? Math.round(Math.max(4500, event.colAutoLpf * 1.4))
+            : event.colAutoLpf;
+        const targetLpf = Math.max(250, Math.min(cap, scaled));
+        bus.filter.frequency.setTargetAtTime(targetLpf, time, 0.045);
+        this.liveLpf[id] = targetLpf;
+      }
+    }
 
     if (event.orchestra && event.orchestra.length > 0) {
       for (const orchEv of event.orchestra) {
@@ -829,6 +923,10 @@ class ElectronicWebAudioEngine {
       this.meterPeaks[id] *= 0.85;
     }
     return { ...this.meterPeaks };
+  }
+
+  getLiveLpf(): Record<ChannelId, number> {
+    return { ...this.liveLpf };
   }
 }
 
