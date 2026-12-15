@@ -63,13 +63,16 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const [previewChannel, setPreviewChannel] = useState<ChannelId | null>(null);
   const [imageReady, setImageReady] = useState(false);
   const [imageError, setImageError] = useState(false);
+  const [useFallbackThumb, setUseFallbackThumb] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isSmartphone, setIsSmartphone] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const activeImageUrl =
+    useFallbackThumb && artwork.thumbnailUrl ? artwork.thumbnailUrl : artwork.imageUrl;
   const proxiedUrl = useMemo(
-    () => `/api/image-proxy?url=${encodeURIComponent(artwork.imageUrl)}`,
-    [artwork.imageUrl]
+    () => `/api/image-proxy?url=${encodeURIComponent(activeImageUrl)}`,
+    [activeImageUrl]
   );
 
   useEffect(() => {
@@ -128,7 +131,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {
-        setMix(createDefaultMixState(extracted.suggestedBpm));
+        setMix(
+          createDefaultMixState(
+            extracted.suggestedBpm,
+            extracted.suggestedMappingMode,
+            extracted.chromaticProfile
+          )
+        );
       }
     } catch {
       setImageError(true);
@@ -170,6 +179,12 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     }
     const canvas = overlayRef.current;
     if (canvas && score) {
+      const cw = canvas.clientWidth || 800;
+      const ch = canvas.clientHeight || 540;
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -186,7 +201,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   const handleResetMix = () => {
     if (!grid) return;
-    setMix(createDefaultMixState(grid.suggestedBpm));
+    setMix(
+      createDefaultMixState(
+        grid.suggestedBpm,
+        grid.suggestedMappingMode,
+        grid.chromaticProfile
+      )
+    );
   };
 
   const handleToggleFullscreen = async () => {
@@ -236,6 +257,12 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const drawOverlay = useCallback(() => {
     const canvas = overlayRef.current;
     if (!canvas || !grid) return;
+    const cw = canvas.clientWidth;
+    const ch = canvas.clientHeight;
+    if (cw > 0 && ch > 0 && (canvas.width !== cw || canvas.height !== ch)) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -398,7 +425,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
             alt={artwork.title}
             crossOrigin="anonymous"
             onLoad={handleImageLoad}
-            onError={() => setImageError(true)}
+            onError={() => {
+              if (!useFallbackThumb && artwork.thumbnailUrl && artwork.thumbnailUrl !== artwork.imageUrl) {
+                setUseFallbackThumb(true);
+              } else {
+                setImageError(true);
+              }
+            }}
             className="max-h-[calc(100dvh-24px)] max-w-[calc(100vw-16px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] sm:max-h-[calc(100dvh-48px)] sm:max-w-[calc(100vw-48px)]"
           />
           <canvas

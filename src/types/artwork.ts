@@ -42,9 +42,16 @@ export type MappingMode =
   | "hybrid-arrangement"
   | "electronic-legacy";
 
+export type ArrangementArchetype =
+  | "crescendo"
+  | "impact"
+  | "ambient"
+  | "alternating";
+
 export type MusicalScale =
   | "auto"
   | "major"
+  | "lydian"
   | "minor"
   | "pentatonic"
   | "dorian"

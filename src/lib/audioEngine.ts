@@ -543,11 +543,11 @@ class ElectronicWebAudioEngine {
       if (ev.kick) {
         this.playSynthNote("drums", 210, time, 0.075, velHuman * 0.44, "triangle", 0.002, 2200, 90, 1.4);
       }
-      // Rullante (Grigi): warm snare body + soft room brush noise
+      // Rullante (Grigi): present snare body + crisp noise
       if (ev.snare) {
         const t = time + humanize(0.004);
-        this.playSynthNote("drums", 175, t, 0.095, velHuman * 0.24, "triangle", 0.002, 850, 130, 1.2);
-        this.triggerNoiseBurst("drums", t, "bandpass", 1650, 0.9, velHuman * 0.17, 0.14);
+        this.playSynthNote("drums", 180, t, 0.1, velHuman * 0.34, "triangle", 0.002, 1100, 140, 1.2);
+        this.triggerNoiseBurst("drums", t, "bandpass", 1850, 0.9, velHuman * 0.24, 0.15);
       }
       if (ev.tom) {
         const tomFreq = ev.note ? noteToFreq(ev.note) * 2 : 125;
@@ -566,40 +566,44 @@ class ElectronicWebAudioEngine {
       return;
     }
 
-    if (ev.kind === "bass" && ev.note) {
-      // Warm upright/analog bass: triangle body + sine sub (no harsh buzzy sawtooth)
-      const vel = velHuman * 0.3;
+    if (ev.kind === "bass") {
+      const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
+      const vel = (velHuman * 0.28) / Math.sqrt(Math.max(1, noteList.length));
       const softAttack = ev.lightness < 35 ? 0.024 : 0.008;
-      this.playSynthNote(busId, noteToFreq(ev.note), time, ev.durationSec, vel * 0.85, "triangle", softAttack, Math.min(1800, ev.cutoff), 130, 1.8);
+      for (const n of noteList) {
+        this.playSynthNote(busId, noteToFreq(n), time, ev.durationSec, vel * 0.85, "triangle", softAttack, Math.min(1800, ev.cutoff), 130, 1.8);
+      }
       if (ev.subNote) {
         this.playSynthNote(busId, noteToFreq(ev.subNote), time, ev.durationSec, vel * 0.78, "sine", 0.01);
       }
       return;
     }
 
-    if (ev.kind === "winds" && ev.note) {
-      const t = time + humanize(0.009);
-      const freq = noteToFreq(ev.note);
-      const vel = velHuman * 0.2;
-      const warmCutoff = Math.min(2800, ev.cutoff);
-      // Warm woodwind/horn: triangle core + soft filtered sawtooth + breath + expressive vibrato
-      this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.75, "triangle", 0.075, warmCutoff * 0.45, warmCutoff, 1.2, 0, ev.panOffset, 12, 5.1);
-      this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.32, "sawtooth", 0.085, warmCutoff * 0.35, warmCutoff * 0.85, 1.4, 3, ev.panOffset);
-      this.triggerNoiseBurst(busId, t, "bandpass", 1900, 1.4, vel * 0.05, Math.min(0.16, ev.durationSec * 0.35));
+    if (ev.kind === "winds") {
+      const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
+      const t = time + humanize(0.006);
+      const vel = (velHuman * 0.18) / Math.sqrt(Math.max(1, noteList.length));
+      noteList.forEach((n, idx) => {
+        const freq = noteToFreq(n);
+        // Clean, steady woodwind/horn tone (no wah-wah filter sweep)
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.78, "triangle", 0.065, undefined, undefined, 1, 0, ev.panOffset, idx === 0 ? 7 : 0, 5.0);
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.2, "sawtooth", 0.075, undefined, undefined, 1, 3, ev.panOffset);
+      });
+      this.triggerNoiseBurst(busId, t, "bandpass", 1900, 1.4, vel * 0.035, Math.min(0.14, ev.durationSec * 0.3));
       return;
     }
 
     if (ev.kind === "orchestral_strings") {
       const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
-      const vel = (velHuman * 0.14) / Math.sqrt(Math.max(1, noteList.length));
-      const isStaccato = ev.saturation > 58;
-      const attack = isStaccato ? 0.025 : 0.18;
-      const warmCutoff = Math.min(3200, ev.cutoff);
+      const vel = (velHuman * 0.16) / Math.sqrt(Math.max(1, noteList.length));
+      const isStaccato = ev.saturation > 62;
+      const attack = isStaccato ? 0.025 : 0.11;
       for (const n of noteList) {
-        const t = time + humanize(0.01);
+        const t = time + humanize(0.006);
         const freq = noteToFreq(n);
-        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.65, "triangle", attack, warmCutoff, 420, 1.1, 6, ev.panOffset);
-        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.4, "sawtooth", attack, warmCutoff * 0.8, 360, 1.2, -7, -ev.panOffset);
+        // Clean, steady bowed string tone (no downward wah-wah filter sweep)
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.78, "triangle", attack, undefined, undefined, 1, 4, ev.panOffset, 6, 5.0);
+        this.playSynthNote(busId, freq, t, ev.durationSec, vel * 0.24, "sawtooth", attack, undefined, undefined, 1, -4, -ev.panOffset);
       }
       return;
     }
@@ -669,12 +673,16 @@ class ElectronicWebAudioEngine {
         const bus = this.buses[id];
         const cfg = mix.channels[id];
         if (!bus || !cfg) continue;
+        // Bypass colAutoLpf on drums/rhythm so kick attack, snare, and hats stay crisp on dark paintings
+        if (id === "drums" || id === "rhythm") {
+          bus.filter.frequency.setTargetAtTime(cfg.filterFreq, time, 0.045);
+          this.liveLpf[id] = cfg.filterFreq;
+          continue;
+        }
         const cap = cfg.filterFreq;
         const scaled =
           id === "blue"
             ? Math.round(event.colAutoLpf * 0.45)
-            : id === "drums"
-            ? Math.round(Math.max(4500, event.colAutoLpf * 1.4))
             : event.colAutoLpf;
         const targetLpf = Math.max(250, Math.min(cap, scaled));
         bus.filter.frequency.setTargetAtTime(targetLpf, time, 0.045);

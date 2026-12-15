@@ -166,6 +166,7 @@ export function AbletonConsole({
               >
                 <option value="auto">Auto (Armonizzata)</option>
                 <option value="major">Maggiore</option>
+                <option value="lydian">Lidia</option>
                 <option value="minor">Minore</option>
                 <option value="pentatonic">Pentatonica</option>
                 <option value="dorian">Dorica</option>
