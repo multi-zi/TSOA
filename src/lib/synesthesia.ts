@@ -27,7 +27,7 @@ export interface PixelGrid {
 
 export interface StepEvent {
   step: number;
-  melody?: { note: string; velocity: number; yNorm: number; color: string };
+  melody?: { note: string; velocity: number; yNorm: number; color: string; durationSec?: number };
   harmony?: { notes: string[]; velocity: number; yNorm: number; color: string };
   strings?: { notes: string[]; velocity: number; density: number };
   rhythm?: {
@@ -67,7 +67,6 @@ const NOTE_NAMES = [
   "B",
 ];
 
-// Scale intervals in semitones
 const SCALES: Record<Exclude<MusicalScale, "auto">, number[]> = {
   chromatic: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
   major: [0, 2, 4, 5, 7, 9, 11],
@@ -76,26 +75,22 @@ const SCALES: Record<Exclude<MusicalScale, "auto">, number[]> = {
   dorian: [0, 2, 3, 5, 7, 9, 10],
 };
 
-// Hue centroids aligned to the user's Color -> Note specification:
-// Do = Red (0/360), Do# = Vermilion (18), Re = Orange (34), Re# = Amber (48),
-// Mi = Yellow (60), Fa = Light Green (110), Fa# = Emerald (145), Sol = Dark Green (165),
-// Sol# = Turquoise (185), La = Cyan/Light Blue (205), La# = Indigo (235),
-// Si = Blue (255), Do(+1 octave) = Violet (295)
+// Color -> Note centroids (Do = Red ... Si = Blue, Do+1 = Violet)
 const HUE_STOPS: Array<{ hue: number; semitone: number; octaveBoost: number }> = [
-  { hue: 0, semitone: 0, octaveBoost: 0 }, // Do (Red)
-  { hue: 18, semitone: 1, octaveBoost: 0 }, // Do# (Vermilion)
-  { hue: 34, semitone: 2, octaveBoost: 0 }, // Re (Orange)
-  { hue: 48, semitone: 3, octaveBoost: 0 }, // Re# (Amber)
-  { hue: 62, semitone: 4, octaveBoost: 0 }, // Mi (Yellow)
-  { hue: 112, semitone: 5, octaveBoost: 0 }, // Fa (Light Green)
-  { hue: 145, semitone: 6, octaveBoost: 0 }, // Fa# (Emerald)
-  { hue: 165, semitone: 7, octaveBoost: 0 }, // Sol (Dark Green)
-  { hue: 185, semitone: 8, octaveBoost: 0 }, // Sol# (Turquoise)
-  { hue: 208, semitone: 9, octaveBoost: 0 }, // La (Light Blue)
-  { hue: 235, semitone: 10, octaveBoost: 0 }, // La# (Indigo)
-  { hue: 256, semitone: 11, octaveBoost: 0 }, // Si (Blue)
-  { hue: 295, semitone: 0, octaveBoost: 1 }, // Do octave up (Violet)
-  { hue: 342, semitone: 0, octaveBoost: 0 }, // Back to Red (Do)
+  { hue: 0, semitone: 0, octaveBoost: 0 },
+  { hue: 18, semitone: 1, octaveBoost: 0 },
+  { hue: 34, semitone: 2, octaveBoost: 0 },
+  { hue: 48, semitone: 3, octaveBoost: 0 },
+  { hue: 62, semitone: 4, octaveBoost: 0 },
+  { hue: 112, semitone: 5, octaveBoost: 0 },
+  { hue: 145, semitone: 6, octaveBoost: 0 },
+  { hue: 165, semitone: 7, octaveBoost: 0 },
+  { hue: 185, semitone: 8, octaveBoost: 0 },
+  { hue: 208, semitone: 9, octaveBoost: 0 },
+  { hue: 235, semitone: 10, octaveBoost: 0 },
+  { hue: 256, semitone: 11, octaveBoost: 0 },
+  { hue: 295, semitone: 0, octaveBoost: 1 },
+  { hue: 342, semitone: 0, octaveBoost: 0 },
 ];
 
 export function hueToSemitone(hue: number): {
@@ -149,52 +144,52 @@ export function rgbToHsl(r: number, g: number, b: number): {
   return { h: h * 360, s: s * 100, l: l * 100 };
 }
 
-export function createDefaultMixState(suggestedBpm = 84): MixState {
+export function createDefaultMixState(suggestedBpm = 78): MixState {
   return {
     bpm: suggestedBpm,
     scale: "auto",
     transpose: 0,
-    reverb: 0.38,
-    delay: 0.22,
+    reverb: 0.35,
+    delay: 0.2,
     channels: {
       melody: {
         id: "melody",
         label: "Melodia",
         subtitle: "Colori saturi",
         color: "#fb7185",
-        gain: 0.85,
-        pan: 0.1,
+        gain: 0.8,
+        pan: 0.08,
         mute: false,
         solo: false,
-        filterFreq: 12000,
+        filterFreq: 8500,
         instrument: "piano",
         hsl: {
           hueMin: 0,
           hueMax: 360,
-          satMin: 34,
+          satMin: 30,
           satMax: 100,
-          lightMin: 32,
-          lightMax: 84,
+          lightMin: 28,
+          lightMax: 86,
         },
       },
       harmony: {
         id: "harmony",
         label: "Armonia",
-        subtitle: "Cluster cromatici",
+        subtitle: "Accordi caldi",
         color: "#fbbf24",
-        gain: 0.68,
-        pan: -0.15,
+        gain: 0.65,
+        pan: -0.12,
         mute: false,
         solo: false,
-        filterFreq: 6500,
+        filterFreq: 4200,
         instrument: "rhodes",
         hsl: {
           hueMin: 0,
           hueMax: 360,
-          satMin: 20,
+          satMin: 18,
           satMax: 100,
-          lightMin: 22,
-          lightMax: 72,
+          lightMin: 20,
+          lightMax: 75,
         },
       },
       strings: {
@@ -202,11 +197,11 @@ export function createDefaultMixState(suggestedBpm = 84): MixState {
         label: "Archi",
         subtitle: "Neri e ombre",
         color: "#818cf8",
-        gain: 0.72,
+        gain: 0.7,
         pan: 0,
         mute: false,
         solo: false,
-        filterFreq: 4200,
+        filterFreq: 2400,
         instrument: "strings",
         hsl: {
           hueMin: 0,
@@ -222,18 +217,18 @@ export function createDefaultMixState(suggestedBpm = 84): MixState {
         label: "Ritmica",
         subtitle: "Bianchi e luci",
         color: "#e2e8f0",
-        gain: 0.65,
-        pan: 0.05,
+        gain: 0.6,
+        pan: 0,
         mute: false,
         solo: false,
-        filterFreq: 14000,
+        filterFreq: 10000,
         instrument: "percussion",
         hsl: {
           hueMin: 0,
           hueMax: 360,
           satMin: 0,
-          satMax: 28,
-          lightMin: 80,
+          satMax: 30,
+          lightMin: 78,
           lightMax: 100,
         },
       },
@@ -246,15 +241,15 @@ export function createDefaultMixState(suggestedBpm = 84): MixState {
         pan: 0,
         mute: false,
         solo: false,
-        filterFreq: 2800,
+        filterFreq: 1800,
         instrument: "pad",
         hsl: {
           hueMin: 0,
           hueMax: 360,
           satMin: 0,
-          satMax: 24,
+          satMax: 25,
           lightMin: 23,
-          lightMax: 79,
+          lightMax: 77,
         },
       },
     },
@@ -274,8 +269,8 @@ export function matchesHsl(px: HslPixel, range: HslRange): boolean {
 
 export function extractImageGrid(
   img: HTMLImageElement,
-  cols = 96,
-  rows = 64
+  cols = 64,
+  rows = 48
 ): PixelGrid {
   const canvas = document.createElement("canvas");
   canvas.width = cols;
@@ -302,7 +297,7 @@ export function extractImageGrid(
     pixels[i] = { h, s, l, r, g, b };
     totalL += l;
 
-    if (s > 20 && l > 15 && l < 88) {
+    if (s > 18 && l > 14 && l < 88) {
       const { semitone } = hueToSemitone(h);
       hueBuckets[semitone] += s;
     }
@@ -324,14 +319,13 @@ export function extractImageGrid(
   const avgLightness = totalL / (cols * rows);
   const avgContrast = totalContrastAcc / (cols * rows);
 
-  // Choose scale & BPM naturally from the painting's mood
   let suggestedScale: Exclude<MusicalScale, "auto"> = "major";
   if (avgLightness < 36) suggestedScale = "minor";
-  else if (avgLightness < 50) suggestedScale = "dorian";
+  else if (avgLightness < 52) suggestedScale = "dorian";
   else if (avgContrast < 8) suggestedScale = "pentatonic";
 
   const suggestedBpm = Math.round(
-    Math.min(118, Math.max(66, 70 + avgContrast * 2.2))
+    Math.min(104, Math.max(68, 72 + avgContrast * 1.6))
   );
 
   return {
@@ -374,48 +368,117 @@ function midiToNote(midi: number): string {
   return `${note}${octave}`;
 }
 
+/**
+ * Compiles the painting into a structured, musical 4-bar / 8-bar song:
+ * - Divides the painting into 8-step musical bars (8 bars = 64 steps).
+ * - Each bar derives a cohesive chord from that region's dominant colors (anchored to the painting's key).
+ * - Melody plays phrased motifs (with breathing rests!) instead of random nonstop notes.
+ * - Strings (blacks), Rhythm (whites), and Ambient (grays) lock into the bar groove.
+ */
 export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
   const activeScale: Exclude<MusicalScale, "auto"> =
     mix.scale === "auto" ? grid.suggestedScale : mix.scale;
   const root = ((grid.dominantSemitone + mix.transpose) % 12 + 12) % 12;
+  const scaleIntervals = SCALES[activeScale];
   const steps: StepEvent[] = [];
 
-  let prevMelodyNote = "";
-  let prevHarmonySig = "";
+  // Musical rhythmic phrase mask (8 steps per bar: 1 = strong beat, 0 = rest for breathing)
+  // Creates an expressive, song-like cadence rather than machine-gun beeps
+  const MELODY_PHRASE_MASK = [1, 0, 1, 1, 0, 1, 0, 0];
+
+  // Precompute bar chords (every 8 columns = 1 bar)
+  const barSize = 8;
+  const numBars = Math.ceil(grid.cols / barSize);
+  const barChords: Array<{
+    rootSemi: number;
+    chordNotes: string[];
+    bassNotes: string[];
+    color: string;
+    yNorm: number;
+  }> = [];
+
+  for (let b = 0; b < numBars; b++) {
+    const startX = b * barSize;
+    const endX = Math.min(grid.cols, startX + barSize);
+    const buckets = new Array(12).fill(0);
+    let color = "#fbbf24";
+    let yAcc = 0;
+    let count = 0;
+
+    for (let x = startX; x < endX; x++) {
+      for (let y = 0; y < grid.rows; y++) {
+        const px = grid.pixels[y * grid.cols + x];
+        if (matchesHsl(px, mix.channels.harmony.hsl)) {
+          const { semitone } = hueToSemitone(px.h);
+          buckets[semitone] += px.s;
+          yAcc += y / (grid.rows - 1);
+          if (count === 0) color = `rgb(${px.r},${px.g},${px.b})`;
+          count++;
+        }
+      }
+    }
+
+    // Pick bar chord degree from dominant color in that section, quantized to scale
+    let domSemi = root;
+    let maxW = -1;
+    for (let s = 0; s < 12; s++) {
+      if (buckets[s] > maxW) {
+        maxW = buckets[s];
+        domSemi = s;
+      }
+    }
+    // Always anchor bar 0 to tonic (root) so the song starts grounded
+    const barRoot =
+      b === 0
+        ? root
+        : quantizeSemitone((domSemi + mix.transpose + 12) % 12, root, activeScale);
+
+    // Build diatonic triad (root, 3rd in scale, 5th in scale)
+    const relIdx = scaleIntervals.indexOf(((barRoot - root) % 12 + 12) % 12);
+    const idx = relIdx >= 0 ? relIdx : 0;
+    const thirdIv = scaleIntervals[(idx + 2) % scaleIntervals.length];
+    const fifthIv = scaleIntervals[(idx + 4) % scaleIntervals.length];
+
+    const thirdSemi = (root + thirdIv) % 12;
+    const fifthSemi = (root + fifthIv) % 12;
+
+    barChords.push({
+      rootSemi: barRoot,
+      chordNotes: [
+        midiToNote(48 + barRoot),
+        midiToNote(48 + thirdSemi),
+        midiToNote(48 + fifthSemi),
+      ],
+      bassNotes: [midiToNote(36 + barRoot), midiToNote(48 + fifthSemi)],
+      color,
+      yNorm: count > 0 ? yAcc / count : 0.5,
+    });
+  }
+
+  let lastMelodyMidi = 60 + root;
 
   for (let x = 0; x < grid.cols; x++) {
+    const barIdx = Math.floor(x / barSize);
+    const stepInBar = x % barSize;
+    const bar = barChords[barIdx];
     const activePoints: StepEvent["activePoints"] = [];
 
-    // Accumulators per channel for this column
     let bestMelodyScore = -1;
     let bestMelodyPx: HslPixel | null = null;
     let bestMelodyY = 0.5;
 
-    let harmonyCount = 0;
-    let harmonySatSum = 0;
-    let harmonyYAcc = 0;
-    const harmonyBuckets = new Array(12).fill(0);
-    let harmonyColor = "#fbbf24";
-
     let stringsCount = 0;
     let stringsYAcc = 0;
-
     let rhythmCount = 0;
-    let rhythmEdge = 0;
     let rhythmYAcc = 0;
-
     let ambientCount = 0;
     let ambientYAcc = 0;
-
-    let prevColL = -1;
 
     for (let y = 0; y < grid.rows; y++) {
       const px = grid.pixels[y * grid.cols + x];
       const yNorm = y / (grid.rows - 1);
 
-      // 1. Melody
       if (matchesHsl(px, mix.channels.melody.hsl)) {
-        // Prefer upper-middle focal points with high saturation
         const score = px.s * (1.2 - yNorm * 0.4);
         if (score > bestMelodyScore) {
           bestMelodyScore = score;
@@ -423,144 +486,98 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
           bestMelodyY = yNorm;
         }
       }
-
-      // 2. Harmony
-      if (matchesHsl(px, mix.channels.harmony.hsl)) {
-        harmonyCount++;
-        harmonySatSum += px.s;
-        harmonyYAcc += yNorm;
-        const { semitone } = hueToSemitone(px.h);
-        harmonyBuckets[semitone] += px.s;
-        if (harmonyCount === 1) {
-          harmonyColor = `rgb(${px.r},${px.g},${px.b})`;
-        }
-      }
-
-      // 3. Strings (Blacks)
       if (matchesHsl(px, mix.channels.strings.hsl)) {
         stringsCount++;
         stringsYAcc += yNorm;
       }
-
-      // 4. Rhythm (Whites)
       if (matchesHsl(px, mix.channels.rhythm.hsl)) {
         rhythmCount++;
         rhythmYAcc += yNorm;
-        if (prevColL >= 0 && Math.abs(px.l - prevColL) > 22) {
-          rhythmEdge++;
-        }
       }
-
-      // 5. Ambient (Grays)
       if (matchesHsl(px, mix.channels.ambient.hsl)) {
         ambientCount++;
         ambientYAcc += yNorm;
       }
-
-      prevColL = px.l;
     }
 
     const event: StepEvent = { step: x, activePoints };
 
-    // Compile Melody (trigger on change or rhythmic accent every 2 steps)
-    if (bestMelodyPx) {
+    // 1. Melody: follow the phrasing mask + smooth melodic contour (avoid jarring jumps)
+    if (bestMelodyPx && MELODY_PHRASE_MASK[stepInBar] === 1) {
       const { semitone, octaveBoost } = hueToSemitone(bestMelodyPx.h);
       const qSemi = quantizeSemitone(
         (semitone + mix.transpose + 12) % 12,
         root,
         activeScale
       );
-      // Lightness -> Octave (C3 to C5)
-      const baseOctave = bestMelodyPx.l < 42 ? 3 : bestMelodyPx.l > 68 ? 5 : 4;
-      const midi = (baseOctave + octaveBoost + 1) * 12 + qSemi;
-      const note = midiToNote(midi);
-      const velocity = Math.min(0.95, Math.max(0.25, bestMelodyPx.s / 100));
-      const color = `rgb(${bestMelodyPx.r},${bestMelodyPx.g},${bestMelodyPx.b})`;
+      const targetOctave = bestMelodyPx.l < 42 ? 4 : bestMelodyPx.l > 70 ? 5 : 4;
+      let midi = (targetOctave + octaveBoost + 1) * 12 + qSemi;
 
-      if (note !== prevMelodyNote || x % 4 === 0) {
-        event.melody = { note, velocity, yNorm: bestMelodyY, color };
-        prevMelodyNote = note;
-      }
+      // Smooth voice-leading: keep melody within ~7 semitones of previous note when possible
+      while (midi - lastMelodyMidi > 8) midi -= 12;
+      while (lastMelodyMidi - midi > 8) midi += 12;
+      midi = Math.max(55, Math.min(84, midi));
+      lastMelodyMidi = midi;
+
+      const note = midiToNote(midi);
+      const velocity = Math.min(0.85, Math.max(0.32, bestMelodyPx.s / 100));
+      const color = `rgb(${bestMelodyPx.r},${bestMelodyPx.g},${bestMelodyPx.b})`;
+      event.melody = {
+        note,
+        velocity,
+        yNorm: bestMelodyY,
+        color,
+        durationSec: stepInBar === 5 ? 0.65 : 0.35,
+      };
       activePoints.push({
         channel: "melody",
         yNorm: bestMelodyY,
         color,
         intensity: velocity,
       });
-    } else {
-      prevMelodyNote = "";
     }
 
-    // Compile Harmony (every 4 steps if cluster is significant)
-    const harmonyDensity = harmonyCount / grid.rows;
-    if (harmonyDensity > 0.12 && x % 4 === 0) {
-      let topSemi = root;
-      let topWeight = -1;
-      for (let s = 0; s < 12; s++) {
-        if (harmonyBuckets[s] > topWeight) {
-          topWeight = harmonyBuckets[s];
-          topSemi = s;
-        }
-      }
-      const baseSemi = quantizeSemitone(
-        (topSemi + mix.transpose + 12) % 12,
-        root,
-        activeScale
-      );
-      const thirdSemi = quantizeSemitone((baseSemi + 4) % 12, root, activeScale);
-      const fifthSemi = quantizeSemitone((baseSemi + 7) % 12, root, activeScale);
-      const notes = [
-        midiToNote(48 + baseSemi),
-        midiToNote(48 + thirdSemi),
-        midiToNote(48 + fifthSemi),
-      ];
-      const sig = notes.join(",");
-      if (sig !== prevHarmonySig || x % 8 === 0) {
-        const vel = Math.min(0.85, Math.max(0.22, harmonySatSum / harmonyCount / 100));
-        event.harmony = {
-          notes,
-          velocity: vel,
-          yNorm: harmonyYAcc / harmonyCount,
-          color: harmonyColor,
-        };
-        prevHarmonySig = sig;
-      }
+    // 2. Harmony: trigger warm chord on beat 1 (and gentle arpeggio/revoice on beat 5) of each bar
+    if (stepInBar === 0 || stepInBar === 4) {
+      event.harmony = {
+        notes:
+          stepInBar === 0 ? bar.chordNotes : [bar.chordNotes[1], bar.chordNotes[2]],
+        velocity: stepInBar === 0 ? 0.65 : 0.42,
+        yNorm: bar.yNorm,
+        color: bar.color,
+      };
       activePoints.push({
         channel: "harmony",
-        yNorm: harmonyYAcc / harmonyCount,
-        color: harmonyColor,
-        intensity: Math.min(1, harmonyDensity * 2),
+        yNorm: bar.yNorm,
+        color: bar.color,
+        intensity: 0.55,
       });
     }
 
-    // Compile Strings from Blacks (sustained low/mid ensemble every 4 steps)
+    // 3. Strings (Blacks): warm bass/cello root on beat 1 of each bar when dark areas are present
     const stringsDensity = stringsCount / grid.rows;
-    if (stringsDensity > 0.1 && x % 4 === 0) {
-      const lowRoot = midiToNote(36 + root); // C2 range
-      const fifth = midiToNote(36 + ((root + 7) % 12));
-      const octave = midiToNote(48 + root);
-      const notes = stringsDensity > 0.35 ? [lowRoot, fifth, octave] : [lowRoot, fifth];
+    if (stringsDensity > 0.08 && stepInBar === 0) {
       event.strings = {
-        notes,
-        velocity: Math.min(0.9, 0.25 + stringsDensity * 0.8),
+        notes: bar.bassNotes,
+        velocity: Math.min(0.8, 0.3 + stringsDensity * 0.65),
         density: stringsDensity,
       };
       activePoints.push({
         channel: "strings",
         yNorm: stringsYAcc / stringsCount,
         color: mix.channels.strings.color,
-        intensity: Math.min(1, stringsDensity * 2.2),
+        intensity: Math.min(1, stringsDensity * 2),
       });
     }
 
-    // Compile Rhythm from Whites
+    // 4. Rhythm (Whites): cohesive 8-step groove (kick on 0 & 4, shaker/hat on offbeats)
     const rhythmDensity = rhythmCount / grid.rows;
-    if (rhythmDensity > 0.05 || (rhythmEdge > 1 && x % 2 === 0)) {
-      const kick = x % 4 === 0 && rhythmDensity > 0.16;
-      const hat = x % 2 === 0 && rhythmDensity > 0.05;
-      const shaker = rhythmEdge > 1 && x % 2 === 1;
+    if (rhythmDensity > 0.04) {
+      const kick = stepInBar === 0 || (stepInBar === 4 && rhythmDensity > 0.14);
+      const hat = stepInBar === 2 || stepInBar === 6;
+      const shaker = rhythmDensity > 0.18 && stepInBar % 2 === 1;
       if (kick || hat || shaker) {
-        const vel = Math.min(0.9, 0.2 + rhythmDensity * 1.1);
+        const vel = Math.min(0.8, 0.25 + rhythmDensity * 0.9);
         event.rhythm = {
           kick,
           hat,
@@ -577,24 +594,19 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       }
     }
 
-    // Compile Ambient Pad from Grays (every 8 steps)
+    // 5. Ambient (Grays): sustained atmospheric pad on beat 1 of every 2nd bar
     const ambientDensity = ambientCount / grid.rows;
-    if (ambientDensity > 0.14 && x % 8 === 0) {
-      const padNotes = [
-        midiToNote(48 + root),
-        midiToNote(55 + root), // +7
-        midiToNote(60 + root), // +12
-      ];
+    if (ambientDensity > 0.1 && barIdx % 2 === 0 && stepInBar === 0) {
       event.ambient = {
-        notes: padNotes,
-        velocity: Math.min(0.75, 0.2 + ambientDensity * 0.65),
+        notes: [bar.chordNotes[0], bar.chordNotes[2]],
+        velocity: Math.min(0.7, 0.25 + ambientDensity * 0.55),
         density: ambientDensity,
       };
       activePoints.push({
         channel: "ambient",
         yNorm: ambientYAcc / ambientCount,
         color: mix.channels.ambient.color,
-        intensity: Math.min(1, ambientDensity * 1.8),
+        intensity: Math.min(1, ambientDensity * 1.6),
       });
     }
 

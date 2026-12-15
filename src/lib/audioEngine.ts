@@ -1,87 +1,132 @@
 "use client";
 
-import * as Tone from "tone";
 import { ChannelId, InstrumentPreset, MixState } from "@/types/artwork";
 import { CompiledScore, StepEvent } from "./synesthesia";
 
-interface ChannelNodes {
-  gain: Tone.Gain;
-  panner: Tone.Panner;
-  filter: Tone.Filter;
-  meter: Tone.Meter | null;
+const NOTE_OFFSET: Record<string, number> = {
+  C: 0,
+  "C#": 1,
+  Db: 1,
+  D: 2,
+  "D#": 3,
+  Eb: 3,
+  E: 4,
+  F: 5,
+  "F#": 6,
+  Gb: 6,
+  G: 7,
+  "G#": 8,
+  Ab: 8,
+  A: 9,
+  "A#": 10,
+  Bb: 10,
+  B: 11,
+};
+
+function noteToFreq(note: string): number {
+  const match = /^([A-G][#b]?)(-?\d)$/.exec(note);
+  if (!match) return 440;
+  const semi = NOTE_OFFSET[match[1]] ?? 0;
+  const oct = Number(match[2]);
+  const midi = (oct + 1) * 12 + semi;
+  return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-class SynesthesiaAudioEngine {
-  private initialized = false;
-  private isLightMode = false;
-  private masterLimiter: Tone.Limiter | null = null;
-  private reverb: Tone.Freeverb | null = null;
-  private delay: Tone.FeedbackDelay | null = null;
-  private reverbGain: Tone.Gain | null = null;
-  private delayGain: Tone.Gain | null = null;
+interface ChannelBus {
+  gain: GainNode;
+  filter: BiquadFilterNode;
+  panner: StereoPannerNode;
+}
 
-  private channelNodes: Partial<Record<ChannelId, ChannelNodes>> = {};
+class LightWebAudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private delayNode: DelayNode | null = null;
+  private delayFeedback: GainNode | null = null;
+  private delaySend: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
 
-  // Instruments
-  private pianoSampler: Tone.Sampler | null = null;
-  private samplerReady = false;
-  private melodySynth: Tone.PolySynth | null = null;
-  private harmonySynth: Tone.PolySynth | null = null;
-  private stringsSynth: Tone.PolySynth | null = null;
-  private ambientSynth: Tone.PolySynth | null = null;
-  private kickSynth: Tone.MembraneSynth | null = null;
-  private hatSynth: Tone.NoiseSynth | null = null;
-  private shakerSynth: Tone.NoiseSynth | null = null;
+  private buses: Partial<Record<ChannelId, ChannelBus>> = {};
+  private meterPeaks: Record<ChannelId, number> = {
+    melody: 0,
+    harmony: 0,
+    strings: 0,
+    rhythm: 0,
+    ambient: 0,
+  };
 
-  private loop: Tone.Loop | null = null;
   private currentScore: CompiledScore | null = null;
   private currentMix: MixState | null = null;
-  private stepCursor = 0;
-  private isPlayingState = false;
   private onStepCallback: ((step: number, event: StepEvent) => void) | null =
     null;
 
+  private isPlayingState = false;
+  private stepCursor = 0;
+  private nextStepTime = 0;
+  private timerId: number | null = null;
+
+  private ensureContext(): AudioContext {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      this.ctx = new AudioCtx({ latencyHint: "playback" });
+    }
+    return this.ctx;
+  }
+
   async unlock(): Promise<void> {
-    await Tone.start();
-    const ctx = Tone.getContext().rawContext;
-    if (ctx && ctx.state === "suspended" && "resume" in ctx) {
-      await (ctx as AudioContext).resume();
+    const ctx = this.ensureContext();
+    if (ctx.state === "suspended") {
+      await ctx.resume();
     }
   }
 
   async init(lightMode: boolean, mix: MixState): Promise<void> {
-    this.isLightMode = lightMode;
     this.currentMix = mix;
-
+    const ctx = this.ensureContext();
     await this.unlock();
 
-    if (this.initialized) {
+    if (this.masterGain) {
       this.applyMixState(mix);
       return;
     }
 
-    this.masterLimiter = new Tone.Limiter(-3).toDestination();
-    const masterCompressor = new Tone.Compressor({
-      threshold: -18,
-      ratio: 3,
-      attack: 0.02,
-      release: 0.25,
-    }).connect(this.masterLimiter);
-    const masterBus = new Tone.Gain(0.36).connect(masterCompressor);
+    this.compressor = ctx.createDynamicsCompressor();
+    this.compressor.threshold.value = -16;
+    this.compressor.knee.value = 18;
+    this.compressor.ratio.value = 3;
+    this.compressor.attack.value = 0.015;
+    this.compressor.release.value = 0.25;
 
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = 0.55;
+    this.compressor.connect(this.masterGain);
+    this.masterGain.connect(ctx.destination);
+
+    // Single lightweight DelayNode for spaciousness (zero CPU overhead)
     if (!lightMode) {
-      // Freeverb is synchronous (no async impulse response delay)
-      this.reverb = new Tone.Freeverb({ roomSize: 0.72, dampening: 3000 });
-      this.reverbGain = new Tone.Gain(mix.reverb * 0.45).connect(masterBus);
-      this.reverb.connect(this.reverbGain);
+      this.delayNode = ctx.createDelay(1.0);
+      this.delayNode.delayTime.value = 0.34;
+      this.delayFeedback = ctx.createGain();
+      this.delayFeedback.gain.value = 0.24;
+      this.delaySend = ctx.createGain();
+      this.delaySend.gain.value = mix.delay * 0.4;
 
-      this.delay = new Tone.FeedbackDelay({
-        delayTime: "8n.",
-        feedback: 0.24,
-        wet: 1,
-      });
-      this.delayGain = new Tone.Gain(mix.delay * 0.35).connect(masterBus);
-      this.delay.connect(this.delayGain);
+      this.delaySend.connect(this.delayNode);
+      this.delayNode.connect(this.delayFeedback);
+      this.delayFeedback.connect(this.delayNode);
+      this.delayNode.connect(this.compressor);
+    }
+
+    // Pre-generate 0.2s white noise buffer once for soft shaker/hat
+    const bufLen = Math.floor(ctx.sampleRate * 0.2);
+    this.noiseBuffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = this.noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = Math.random() * 2 - 1;
     }
 
     const ids: ChannelId[] = [
@@ -93,126 +138,51 @@ class SynesthesiaAudioEngine {
     ];
     for (const id of ids) {
       const cfg = mix.channels[id];
-      const gain = new Tone.Gain(cfg.mute ? 0 : cfg.gain).connect(masterBus);
-      if (this.reverb && id !== "rhythm") {
-        gain.connect(this.reverb);
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = cfg.filterFreq;
+
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = cfg.pan;
+
+      const gain = ctx.createGain();
+      gain.gain.value = cfg.mute ? 0 : cfg.gain;
+
+      filter.connect(panner);
+      panner.connect(gain);
+      gain.connect(this.compressor);
+      if (this.delaySend && (id === "melody" || id === "harmony")) {
+        gain.connect(this.delaySend);
       }
-      if (this.delay && (id === "melody" || id === "harmony")) {
-        gain.connect(this.delay);
-      }
-      const panner = new Tone.Panner(cfg.pan).connect(gain);
-      const filter = new Tone.Filter(cfg.filterFreq, "lowpass").connect(
-        panner
-      );
-      const meter = lightMode ? null : new Tone.Meter({ smoothing: 0.75 });
-      if (meter) {
-        gain.connect(meter);
-      }
-      this.channelNodes[id] = { gain, panner, filter, meter };
+
+      this.buses[id] = { gain, filter, panner };
     }
 
-    // Primary reliable PolySynths with generous headroom & polyphony caps (zero clipping)
-    this.melodySynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "triangle" },
-      envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 0.9 },
-    }).connect(this.channelNodes.melody!.filter);
-    this.melodySynth.maxPolyphony = 6;
-    this.melodySynth.volume.value = -6;
-
-    this.harmonySynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "sine" },
-      envelope: { attack: 0.08, decay: 0.5, sustain: 0.4, release: 1.2 },
-    }).connect(this.channelNodes.harmony!.filter);
-    this.harmonySynth.maxPolyphony = 6;
-    this.harmonySynth.volume.value = -12;
-
-    this.stringsSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "triangle" },
-      envelope: { attack: 0.45, decay: 0.4, sustain: 0.65, release: 1.3 },
-    }).connect(this.channelNodes.strings!.filter);
-    this.stringsSynth.maxPolyphony = 4;
-    this.stringsSynth.volume.value = -14;
-
-    this.ambientSynth = new Tone.PolySynth(Tone.Synth, {
-      oscillator: { type: "sine" },
-      envelope: { attack: 0.85, decay: 0.7, sustain: 0.75, release: 1.8 },
-    }).connect(this.channelNodes.ambient!.filter);
-    this.ambientSynth.maxPolyphony = 4;
-    this.ambientSynth.volume.value = -14;
-
-    this.kickSynth = new Tone.MembraneSynth({
-      pitchDecay: 0.04,
-      octaves: 3.5,
-      oscillator: { type: "sine" },
-      envelope: { attack: 0.004, decay: 0.18, sustain: 0.01, release: 0.22 },
-    }).connect(this.channelNodes.rhythm!.filter);
-    this.kickSynth.volume.value = -8;
-
-    this.hatSynth = new Tone.NoiseSynth({
-      noise: { type: "pink" },
-      envelope: { attack: 0.002, decay: 0.045, sustain: 0 },
-    }).connect(this.channelNodes.rhythm!.filter);
-    this.hatSynth.volume.value = -16;
-
-    this.shakerSynth = new Tone.NoiseSynth({
-      noise: { type: "white" },
-      envelope: { attack: 0.005, decay: 0.04, sustain: 0 },
-    }).connect(this.channelNodes.rhythm!.filter);
-    this.shakerSynth.volume.value = -20;
-
-    // Optional real Salamander Piano samples loaded in background
-    try {
-      this.pianoSampler = new Tone.Sampler({
-        urls: {
-          A0: "A0.mp3",
-          C2: "C2.mp3",
-          "D#3": "Ds3.mp3",
-          "F#4": "Fs4.mp3",
-          A5: "A5.mp3",
-          C7: "C7.mp3",
-        },
-        release: 1.4,
-        baseUrl: "https://tonejs.github.io/audio/salamander/",
-        onload: () => {
-          this.samplerReady = true;
-        },
-        onerror: () => {
-          this.samplerReady = false;
-        },
-      }).connect(this.channelNodes.melody!.filter);
-      this.pianoSampler.volume.value = -4;
-    } catch {
-      this.samplerReady = false;
-    }
-
-    this.initialized = true;
     this.applyMixState(mix);
   }
 
   applyMixState(mix: MixState): void {
     this.currentMix = mix;
-    if (!this.initialized) return;
+    if (!this.ctx || !this.masterGain) return;
 
-    Tone.getTransport().bpm.rampTo(mix.bpm, 0.1);
-
-    if (this.reverbGain) {
-      this.reverbGain.gain.rampTo(mix.reverb * 0.65, 0.1);
-    }
-    if (this.delayGain) {
-      this.delayGain.gain.rampTo(mix.delay * 0.5, 0.1);
+    const now = this.ctx.currentTime;
+    if (this.delaySend) {
+      this.delaySend.gain.setTargetAtTime(
+        Math.min(0.45, mix.delay * 0.45 + mix.reverb * 0.15),
+        now,
+        0.05
+      );
     }
 
     const anySolo = Object.values(mix.channels).some((c) => c.solo);
-
     for (const id of Object.keys(mix.channels) as ChannelId[]) {
       const cfg = mix.channels[id];
-      const nodes = this.channelNodes[id];
-      if (!nodes) continue;
-
+      const bus = this.buses[id];
+      if (!bus) continue;
       const audible = anySolo ? cfg.solo : !cfg.mute;
-      nodes.gain.gain.rampTo(audible ? cfg.gain : 0, 0.05);
-      nodes.panner.pan.rampTo(cfg.pan, 0.05);
-      nodes.filter.frequency.rampTo(cfg.filterFreq, 0.08);
+      bus.gain.gain.setTargetAtTime(audible ? cfg.gain : 0, now, 0.04);
+      bus.panner.pan.setTargetAtTime(cfg.pan, now, 0.04);
+      bus.filter.frequency.setTargetAtTime(cfg.filterFreq, now, 0.05);
     }
   }
 
@@ -228,193 +198,227 @@ class SynesthesiaAudioEngine {
     if (!this.currentScore || this.currentScore.steps.length === 0) return;
     const total = this.currentScore.steps.length;
     this.stepCursor = Math.max(0, Math.min(total - 1, Math.floor(stepIndex)));
-    const event = this.currentScore.steps[this.stepCursor];
-    if (event) {
-      this.onStepCallback?.(this.stepCursor, event);
-    }
-  }
-
-  private ensureLoop(): void {
-    if (this.loop) return;
-    this.loop = new Tone.Loop((time) => {
-      const score = this.currentScore;
-      if (!score || score.steps.length === 0) return;
-
-      const idx = this.stepCursor % score.steps.length;
-      const event = score.steps[idx];
-      if (event) {
-        this.triggerStep(event, time);
-        Tone.getDraw().schedule(() => {
-          this.onStepCallback?.(idx, event);
-        }, time);
-      }
-      this.stepCursor = (idx + 1) % score.steps.length;
-    }, "8n");
-  }
-
-  private triggerStep(event: StepEvent, time: number): void {
-    const mix = this.currentMix;
-    if (!mix) return;
-
-    if (event.melody) {
-      const inst = mix.channels.melody.instrument;
-      if (inst === "piano" && this.samplerReady && this.pianoSampler) {
-        this.pianoSampler.triggerAttackRelease(
-          event.melody.note,
-          "4n",
-          time,
-          event.melody.velocity
-        );
-      } else if (this.melodySynth) {
-        this.configureMelodyTimbre(inst);
-        this.melodySynth.triggerAttackRelease(
-          event.melody.note,
-          "8n",
-          time,
-          event.melody.velocity * 0.75
-        );
-      }
-    }
-
-    if (event.harmony && this.harmonySynth) {
-      this.harmonySynth.triggerAttackRelease(
-        event.harmony.notes,
-        "2n",
-        time,
-        event.harmony.velocity * 0.4
-      );
-    }
-
-    if (event.strings && this.stringsSynth) {
-      this.stringsSynth.triggerAttackRelease(
-        event.strings.notes,
-        "1n",
-        time,
-        event.strings.velocity * 0.28
-      );
-    }
-
-    if (event.rhythm) {
-      if (event.rhythm.kick && this.kickSynth) {
-        this.kickSynth.triggerAttackRelease(
-          "C1",
-          "8n",
-          time,
-          event.rhythm.velocity * 0.65
-        );
-      }
-      if (event.rhythm.hat && this.hatSynth) {
-        this.hatSynth.triggerAttackRelease(
-          "16n",
-          time,
-          event.rhythm.velocity * 0.35
-        );
-      }
-      if (event.rhythm.shaker && this.shakerSynth) {
-        this.shakerSynth.triggerAttackRelease(
-          "32n",
-          time,
-          event.rhythm.velocity * 0.3
-        );
-      }
-    }
-
-    if (event.ambient && this.ambientSynth) {
-      this.ambientSynth.triggerAttackRelease(
-        event.ambient.notes,
-        "1m",
-        time,
-        event.ambient.velocity * 0.25
-      );
-    }
-  }
-
-  private configureMelodyTimbre(inst: InstrumentPreset): void {
-    if (!this.melodySynth) return;
-    if (inst === "marimba") {
-      this.melodySynth.set({
-        oscillator: { type: "sine" },
-        envelope: { attack: 0.005, decay: 0.22, sustain: 0.05, release: 0.3 },
-      });
-    } else if (inst === "harp") {
-      this.melodySynth.set({
-        oscillator: { type: "triangle" },
-        envelope: { attack: 0.01, decay: 0.55, sustain: 0.12, release: 1.2 },
-      });
-    } else {
-      this.melodySynth.set({
-        oscillator: { type: "triangle" },
-        envelope: { attack: 0.015, decay: 0.4, sustain: 0.25, release: 1.0 },
-      });
+    const ev = this.currentScore.steps[this.stepCursor];
+    if (ev) {
+      this.onStepCallback?.(this.stepCursor, ev);
     }
   }
 
   async play(): Promise<void> {
-    if (!this.initialized) return;
+    if (!this.ctx) return;
     await this.unlock();
-    this.ensureLoop();
-    const transport = Tone.getTransport();
-    if (this.loop && this.loop.state !== "started") {
-      this.loop.start(0);
-    }
-    if (transport.state !== "started") {
-      transport.start("+0.02");
-    }
+    if (this.isPlayingState) return;
+
     this.isPlayingState = true;
+    this.nextStepTime = this.ctx.currentTime + 0.04;
+
+    this.timerId = window.setInterval(() => this.schedulerTick(), 30);
   }
 
   pause(): void {
-    if (!this.initialized) return;
-    Tone.getTransport().pause();
     this.isPlayingState = false;
+    if (this.timerId !== null) {
+      clearInterval(this.timerId);
+      this.timerId = null;
+    }
   }
 
   stop(): void {
-    if (!this.initialized) return;
-    Tone.getTransport().stop();
-    if (this.loop) {
-      this.loop.stop();
-    }
+    this.pause();
     this.stepCursor = 0;
-    this.isPlayingState = false;
   }
 
-  getIsPlaying(): boolean {
-    return this.isPlayingState;
+  private schedulerTick(): void {
+    if (!this.ctx || !this.isPlayingState || !this.currentScore) return;
+    const steps = this.currentScore.steps;
+    if (steps.length === 0) return;
+
+    const bpm = this.currentMix?.bpm ?? 78;
+    const eighthSec = 60 / bpm / 2;
+
+    while (this.nextStepTime < this.ctx.currentTime + 0.12) {
+      const idx = this.stepCursor % steps.length;
+      const event = steps[idx];
+      if (event) {
+        this.triggerStep(event, this.nextStepTime, eighthSec);
+        const delayMs = Math.max(
+          0,
+          (this.nextStepTime - this.ctx.currentTime) * 1000
+        );
+        window.setTimeout(() => {
+          if (this.isPlayingState) {
+            this.onStepCallback?.(idx, event);
+          }
+        }, delayMs);
+      }
+      this.nextStepTime += eighthSec;
+      this.stepCursor = (idx + 1) % steps.length;
+    }
+  }
+
+  private playTone(
+    busId: ChannelId,
+    freq: number,
+    time: number,
+    duration: number,
+    peakGain: number,
+    type: OscillatorType,
+    attack = 0.015
+  ): void {
+    if (!this.ctx) return;
+    const bus = this.buses[busId];
+    if (!bus) return;
+
+    const osc = this.ctx.createOscillator();
+    const env = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, time);
+
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(peakGain, time + attack);
+    env.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+
+    osc.connect(env);
+    env.connect(bus.filter);
+
+    osc.start(time);
+    osc.stop(time + duration + 0.03);
+    osc.onended = () => {
+      osc.disconnect();
+      env.disconnect();
+    };
+
+    this.meterPeaks[busId] = Math.min(1, peakGain * 2.4);
+  }
+
+  private triggerStep(
+    event: StepEvent,
+    time: number,
+    stepDur: number
+  ): void {
+    const mix = this.currentMix;
+    if (!mix) return;
+
+    if (event.melody) {
+      const inst: InstrumentPreset = mix.channels.melody.instrument;
+      const freq = noteToFreq(event.melody.note);
+      const dur = event.melody.durationSec ?? stepDur * 1.8;
+      const vel = event.melody.velocity * 0.24;
+
+      if (inst === "marimba") {
+        this.playTone("melody", freq, time, dur * 0.7, vel, "sine", 0.005);
+      } else if (inst === "harp") {
+        this.playTone("melody", freq, time, dur * 1.3, vel * 0.9, "triangle", 0.008);
+      } else {
+        // Warm felt piano / rhodes blend (fundamental + soft octave harmonic)
+        this.playTone("melody", freq, time, dur, vel, "triangle", 0.012);
+        this.playTone("melody", freq * 2, time, dur * 0.5, vel * 0.18, "sine", 0.01);
+      }
+    }
+
+    if (event.harmony) {
+      const vel = (event.harmony.velocity * 0.11) / event.harmony.notes.length;
+      for (const n of event.harmony.notes) {
+        this.playTone(
+          "harmony",
+          noteToFreq(n),
+          time,
+          stepDur * 4.2,
+          vel,
+          "sine",
+          0.06
+        );
+      }
+    }
+
+    if (event.strings) {
+      const vel = (event.strings.velocity * 0.12) / event.strings.notes.length;
+      for (const n of event.strings.notes) {
+        this.playTone(
+          "strings",
+          noteToFreq(n),
+          time,
+          stepDur * 7.5,
+          vel,
+          "triangle",
+          0.35
+        );
+      }
+    }
+
+    if (event.ambient) {
+      const vel = (event.ambient.velocity * 0.09) / event.ambient.notes.length;
+      for (const n of event.ambient.notes) {
+        this.playTone(
+          "ambient",
+          noteToFreq(n),
+          time,
+          stepDur * 14,
+          vel,
+          "sine",
+          0.6
+        );
+      }
+    }
+
+    if (event.rhythm && this.ctx && this.buses.rhythm) {
+      if (event.rhythm.kick) {
+        const osc = this.ctx.createOscillator();
+        const env = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(115, time);
+        osc.frequency.exponentialRampToValueAtTime(42, time + 0.12);
+        env.gain.setValueAtTime(0.0001, time);
+        env.gain.linearRampToValueAtTime(event.rhythm.velocity * 0.3, time + 0.004);
+        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.2);
+        osc.connect(env);
+        env.connect(this.buses.rhythm.filter);
+        osc.start(time);
+        osc.stop(time + 0.22);
+        osc.onended = () => {
+          osc.disconnect();
+          env.disconnect();
+        };
+        this.meterPeaks.rhythm = Math.min(1, event.rhythm.velocity);
+      }
+
+      if ((event.rhythm.hat || event.rhythm.shaker) && this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.value = event.rhythm.hat ? 5500 : 8000;
+        const env = this.ctx.createGain();
+        const peak = event.rhythm.velocity * (event.rhythm.hat ? 0.08 : 0.045);
+        env.gain.setValueAtTime(peak, time);
+        env.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
+        src.connect(hp);
+        hp.connect(env);
+        env.connect(this.buses.rhythm.filter);
+        src.start(time);
+        src.stop(time + 0.06);
+        src.onended = () => {
+          src.disconnect();
+          hp.disconnect();
+          env.disconnect();
+        };
+      }
+    }
   }
 
   playTouchNote(note: string, velocity = 0.7): void {
-    if (!this.initialized) return;
-    if (this.samplerReady && this.pianoSampler) {
-      this.pianoSampler.triggerAttackRelease(note, "4n", undefined, velocity);
-    } else if (this.melodySynth) {
-      this.melodySynth.triggerAttackRelease(
-        note,
-        "4n",
-        undefined,
-        velocity * 0.75
-      );
-    }
+    if (!this.ctx) return;
+    const freq = noteToFreq(note);
+    const now = this.ctx.currentTime;
+    this.playTone("melody", freq, now, 0.55, velocity * 0.25, "triangle", 0.01);
   }
 
   getMeterLevels(): Record<ChannelId, number> {
-    const levels: Record<ChannelId, number> = {
-      melody: 0,
-      harmony: 0,
-      strings: 0,
-      rhythm: 0,
-      ambient: 0,
-    };
-    if (this.isLightMode) return levels;
-    for (const id of Object.keys(levels) as ChannelId[]) {
-      const meter = this.channelNodes[id]?.meter;
-      if (!meter) continue;
-      const db = meter.getValue();
-      const val = Array.isArray(db) ? db[0] : db;
-      levels[id] = Math.max(0, Math.min(1, (val + 60) / 60));
+    for (const id of Object.keys(this.meterPeaks) as ChannelId[]) {
+      this.meterPeaks[id] *= 0.86;
     }
-    return levels;
+    return { ...this.meterPeaks };
   }
 }
 
-export const audioEngine = new SynesthesiaAudioEngine();
+export const audioEngine = new LightWebAudioEngine();

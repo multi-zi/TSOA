@@ -114,7 +114,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const img = imgRef.current;
     if (!img) return;
     try {
-      const extracted = extractImageGrid(img, 96, 64);
+      const extracted = extractImageGrid(img, 64, 48);
       setGrid(extracted);
       setImageReady(true);
       if (!mixParam) {
@@ -155,6 +155,20 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     audioEngine.seekToStep(nextStep);
     if (stepTextRef.current && grid) {
       stepTextRef.current.textContent = `${nextStep + 1}/${grid.cols}`;
+    }
+    const canvas = overlayRef.current;
+    if (canvas && grid) {
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const playX = ((nextStep + 0.5) / grid.cols) * canvas.width;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(playX, 0);
+        ctx.lineTo(playX, canvas.height);
+        ctx.stroke();
+      }
     }
   };
 
@@ -206,81 +220,73 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     audioEngine.playTouchNote(note, Math.max(0.35, px.s / 100));
   };
 
-  // Silky 60fps Canvas render loop decoupled from React state
-  useEffect(() => {
-    if (!grid) return;
-    let raf = 0;
+  const drawOverlay = useCallback(() => {
+    const canvas = overlayRef.current;
+    if (!canvas || !grid) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
-    const renderFrame = () => {
-      const canvas = overlayRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const w = canvas.width;
-          const h = canvas.height;
-          ctx.clearRect(0, 0, w, h);
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
 
-          const prevCh = previewChannelRef.current;
-          if (prevCh) {
-            const range = mix.channels[prevCh].hsl;
-            const cellW = w / grid.cols;
-            const cellH = h / grid.rows;
-            ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
-            for (let y = 0; y < grid.rows; y++) {
-              for (let x = 0; x < grid.cols; x++) {
-                const px = grid.pixels[y * grid.cols + x];
-                if (matchesHsl(px, range)) {
-                  ctx.fillRect(x * cellW, y * cellH, cellW + 0.5, cellH + 0.5);
-                }
-              }
-            }
-          }
-
-          const step = currentStepRef.current;
-          const playX = ((step + 0.5) / grid.cols) * w;
-          if (isPlayingRef.current || step > 0) {
-            const grad = ctx.createLinearGradient(playX - 20, 0, playX + 20, 0);
-            grad.addColorStop(0, "rgba(255,255,255,0)");
-            grad.addColorStop(0.5, "rgba(255,255,255,0.22)");
-            grad.addColorStop(1, "rgba(255,255,255,0)");
-            ctx.fillStyle = grad;
-            ctx.fillRect(playX - 20, 0, 40, h);
-
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(playX, 0);
-            ctx.lineTo(playX, h);
-            ctx.stroke();
-          }
-
-          const ev = activeEventRef.current;
-          if (ev) {
-            for (const pt of ev.activePoints) {
-              const py = pt.yNorm * h;
-              const radius = 5 + pt.intensity * 15;
-              ctx.beginPath();
-              ctx.arc(playX, py, radius, 0, Math.PI * 2);
-              ctx.fillStyle = pt.color;
-              ctx.globalAlpha = 0.55;
-              ctx.fill();
-
-              ctx.beginPath();
-              ctx.arc(playX, py, radius * 0.42, 0, Math.PI * 2);
-              ctx.fillStyle = "#ffffff";
-              ctx.globalAlpha = 0.92;
-              ctx.fill();
-              ctx.globalAlpha = 1;
-            }
+    const prevCh = previewChannelRef.current;
+    if (prevCh) {
+      const range = mix.channels[prevCh].hsl;
+      const cellW = w / grid.cols;
+      const cellH = h / grid.rows;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.32)";
+      for (let y = 0; y < grid.rows; y++) {
+        for (let x = 0; x < grid.cols; x++) {
+          const px = grid.pixels[y * grid.cols + x];
+          if (matchesHsl(px, range)) {
+            ctx.fillRect(x * cellW, y * cellH, cellW + 0.5, cellH + 0.5);
           }
         }
       }
-      raf = requestAnimationFrame(renderFrame);
-    };
+    }
 
-    raf = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(raf);
+    const step = currentStepRef.current;
+    const playX = ((step + 0.5) / grid.cols) * w;
+    if (isPlayingRef.current || step > 0) {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(playX, 0);
+      ctx.lineTo(playX, h);
+      ctx.stroke();
+    }
+
+    const ev = activeEventRef.current;
+    if (ev) {
+      for (const pt of ev.activePoints) {
+        const py = pt.yNorm * h;
+        const radius = 5 + pt.intensity * 14;
+        ctx.beginPath();
+        ctx.arc(playX, py, radius, 0, Math.PI * 2);
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = 0.55;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(playX, py, radius * 0.42, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.globalAlpha = 0.92;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
   }, [grid, mix]);
+
+  useEffect(() => {
+    drawOverlay();
+  }, [drawOverlay, previewChannel, isPlaying]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const id = window.setInterval(drawOverlay, 60);
+    return () => clearInterval(id);
+  }, [isPlaying, drawOverlay]);
 
   return (
     <div
