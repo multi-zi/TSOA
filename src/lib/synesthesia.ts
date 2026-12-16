@@ -2340,7 +2340,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         const notes = isDyad
           ? [midiToNote(melodyMidi), midiToNote(Math.min(84, regBase + fifthSemi))]
           : undefined;
-        const durSteps = isStrongBeat ? halfBar * 1.12 : beatStep * 1.15;
+        const durSteps = isStrongBeat ? halfBar * 1.45 : beatStep * 1.65;
         const vel =
           Math.min(0.86, (strIsLead ? 0.46 : 0.36) + (strSample.px.s / 100) * 0.32) * velAccent;
         orchestra.push({
@@ -2401,7 +2401,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           note: midiToNote(synthMidi),
           notes,
           velocity: vel,
-          durationSec: stepDurationSec * (isChord ? 4.8 : beatStep * 1.15),
+          durationSec: stepDurationSec * (isChord ? Math.max(6.2, halfBar * 1.35) : beatStep * 1.65),
           cutoff: colAutoLpf,
           resonance: 1.8,
           panOffset: (synthSample.yNorm - 0.5) * 0.45,
@@ -2449,7 +2449,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           note: midiToNote(melodyMidi),
           notes,
           velocity: vel,
-          durationSec: stepDurationSec * beatStep * 1.25,
+          durationSec: stepDurationSec * beatStep * 1.75,
           cutoff: colAutoLpf,
           resonance: 1.6,
           panOffset: (windSample.yNorm - 0.5) * 0.45,
@@ -2502,7 +2502,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           note: midiToNote(baseMidi),
           notes,
           velocity: vel,
-          durationSec: stepDurationSec * (isChord ? beatStep * 1.4 : beatStep * 1.08),
+          durationSec: stepDurationSec * (isChord ? beatStep * 1.85 : beatStep * 1.6),
           cutoff: colAutoLpf,
           resonance: 1.8 + (keySample.px.s / 100) * 2.0,
           panOffset: (keySample.yNorm - 0.5) * 0.5,

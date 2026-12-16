@@ -650,7 +650,9 @@ class ElectronicWebAudioEngine {
     const now = ctx.currentTime;
     const startTime = Math.max(now, time);
     const holdDur = Math.max(MIN_NOTE_SEC, duration);
-    const releaseDur = meta.release;
+    const isPercBus = busId === "percussion" || busId === "rhythm";
+    const releaseDur = isPercBus ? meta.release : Math.max(meta.release, 0.78);
+    const attackDur = isPercBus ? meta.attack : Math.max(0.018, meta.attack);
     const stopTime = startTime + holdDur;
     const endTime = stopTime + releaseDur + 0.06;
 
@@ -676,13 +678,13 @@ class ElectronicWebAudioEngine {
     );
 
     const env = ctx.createGain();
-    if (meta.attack > 0.01) {
+    if (attackDur > 0.008) {
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(peakGain, startTime + meta.attack);
+      env.gain.linearRampToValueAtTime(peakGain, startTime + attackDur);
     } else {
       env.gain.setValueAtTime(peakGain, startTime);
     }
-    env.gain.setTargetAtTime(0.0001, stopTime, releaseDur / 4);
+    env.gain.setTargetAtTime(0.0001, stopTime, releaseDur / 3.2);
 
     let lastNode: AudioNode = filter;
     filter.connect(env);
@@ -928,7 +930,8 @@ class ElectronicWebAudioEngine {
     if (ev.kind === "synth" && !ev.useBrassAccent) {
       const style = ev.synthStyle ?? "pad";
       const baseVel = velHuman * chordScale * (style === "pad" ? 0.14 : style === "lead" ? 0.16 : 0.18);
-      const atk = style === "pad" ? 0.16 : style === "lead" ? 0.022 : 0.004;
+      const atk = style === "pad" ? 0.2 : style === "lead" ? 0.048 : 0.016;
+      const synthDur = ev.durationSec * 1.45;
       const cutoff = Math.min(style === "pad" ? 2800 : 4200, Math.max(420, ev.cutoff));
       const res = style === "lead" ? 2.2 : 1.1;
 
@@ -936,14 +939,14 @@ class ElectronicWebAudioEngine {
         const freq = noteToFreq(n);
         const t = time + idx * 0.008 + humanize(0.004);
         if (style === "pad") {
-          this.playSynthNote(busId, freq, t, ev.durationSec, baseVel, "sawtooth", atk, cutoff, 520, res, -7, ev.panOffset);
-          this.playSynthNote(busId, freq, t, ev.durationSec, baseVel * 0.85, "triangle", atk, cutoff, 520, 1, 7, -ev.panOffset);
+          this.playSynthNote(busId, freq, t, synthDur, baseVel, "sawtooth", atk, cutoff, 520, res, -7, ev.panOffset);
+          this.playSynthNote(busId, freq, t, synthDur, baseVel * 0.85, "triangle", atk, cutoff, 520, 1, 7, -ev.panOffset);
         } else if (style === "lead") {
-          this.playSynthNote(busId, freq, t, ev.durationSec, baseVel, "sawtooth", atk, cutoff, 820, res, 0, ev.panOffset);
-          this.playSynthNote(busId, freq * 0.5, t, ev.durationSec, baseVel * 0.45, "sine", atk, undefined, undefined, 1, 0, ev.panOffset);
+          this.playSynthNote(busId, freq, t, synthDur, baseVel, "sawtooth", atk, cutoff, 820, res, 0, ev.panOffset);
+          this.playSynthNote(busId, freq * 0.5, t, synthDur, baseVel * 0.45, "sine", atk, undefined, undefined, 1, 0, ev.panOffset);
         } else {
-          this.playSynthNote(busId, freq, t, ev.durationSec, baseVel, "triangle", atk, cutoff, 480, 1.4, -4, ev.panOffset);
-          this.playSynthNote(busId, freq * 2, t, ev.durationSec * 0.45, baseVel * 0.25, "sine", 0.002, undefined, undefined, 1, 4, ev.panOffset);
+          this.playSynthNote(busId, freq, t, synthDur, baseVel, "triangle", atk, cutoff, 480, 1.4, -4, ev.panOffset);
+          this.playSynthNote(busId, freq * 2, t, synthDur * 0.45, baseVel * 0.25, "sine", 0.006, undefined, undefined, 1, 4, ev.panOffset);
         }
       });
       return;
