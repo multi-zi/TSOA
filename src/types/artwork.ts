@@ -22,17 +22,14 @@ export interface ArtworkSummary {
   externalUrl?: string;
 }
 
-export type LegacyChannelId = "melody" | "harmony" | "strings" | "rhythm" | "ambient";
+export type LegacyChannelId = "melody" | "harmony" | "rhythm" | "ambient";
 
 export type ChromaticChannelId =
-  | "drums"
-  | "cyan"
-  | "green"
-  | "red"
-  | "blue"
-  | "yellow"
-  | "violet"
-  | "neutral";
+  | "strings"
+  | "synth"
+  | "woodwinds"
+  | "keyboards"
+  | "percussion";
 
 export type ChannelId = LegacyChannelId | ChromaticChannelId;
 
@@ -71,7 +68,11 @@ export type InstrumentPreset =
   | "guitar"
   | "bass"
   | "keys"
-  | "choir_pad";
+  | "choir_pad"
+  | "brass"
+  | "synth"
+  | "woodwinds"
+  | "keyboards";
 
 export interface HslRange {
   hueMin: number; // 0-360
@@ -103,6 +104,7 @@ export interface MixState {
   reverb: number; // 0 to 1
   delay: number; // 0 to 0.7
   mappingMode: MappingMode;
+  drumMode?: "kit" | "drumpad";
   sidechainDepth: number; // 0 to 1
   channels: Record<ChannelId, ChannelConfig>;
 }

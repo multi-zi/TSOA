@@ -300,20 +300,56 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
     const ev = activeEventRef.current;
     if (ev) {
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textBaseline = "middle";
       for (const pt of ev.activePoints) {
-        const py = pt.yNorm * h;
-        const radius = 5 + pt.intensity * 14;
+        const py = Math.max(16, Math.min(h - 16, pt.yNorm * h));
+        const radius = 5 + pt.intensity * 10;
+
+        // Outer colored halo
         ctx.beginPath();
         ctx.arc(playX, py, radius, 0, Math.PI * 2);
         ctx.fillStyle = pt.color;
-        ctx.globalAlpha = 0.55;
+        ctx.globalAlpha = 0.35;
+        ctx.fill();
+
+        // Crisp colored dot + bright core
+        ctx.beginPath();
+        ctx.arc(playX, py, radius * 0.62, 0, Math.PI * 2);
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = 0.95;
         ctx.fill();
 
         ctx.beginPath();
-        ctx.arc(playX, py, radius * 0.42, 0, Math.PI * 2);
+        ctx.arc(playX, py, Math.max(2, radius * 0.24), 0, Math.PI * 2);
         ctx.fillStyle = "#ffffff";
-        ctx.globalAlpha = 0.92;
+        ctx.globalAlpha = 0.95;
         ctx.fill();
+
+        // Channel label pill next to the dot
+        if (pt.label) {
+          const textW = ctx.measureText(pt.label).width;
+          const padX = 6;
+          const pillW = textW + padX * 2;
+          const pillH = 16;
+          const placeLeft = playX + radius + pillW + 10 > w;
+          const pillX = placeLeft ? playX - radius - 6 - pillW : playX + radius + 6;
+          const pillY = py - pillH / 2;
+
+          ctx.globalAlpha = 0.78;
+          ctx.fillStyle = "#09090b";
+          ctx.beginPath();
+          ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+          ctx.fill();
+
+          ctx.globalAlpha = 0.95;
+          ctx.strokeStyle = pt.color;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.fillStyle = pt.color;
+          ctx.fillText(pt.label, pillX + padX, py + 0.5);
+        }
         ctx.globalAlpha = 1;
       }
     }

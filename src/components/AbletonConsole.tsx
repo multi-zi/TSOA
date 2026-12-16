@@ -250,8 +250,8 @@ export function AbletonConsole({
           </div>
         </div>
 
-        {/* 8 Chromatic Orchestral Channel Strips */}
-        <div className="grid grid-cols-4 gap-2.5 overflow-x-auto px-4 py-3.5 xl:grid-cols-8">
+        {/* 5 Orchestra Family Channel Strips */}
+        <div className="grid grid-cols-5 gap-2.5 overflow-x-auto px-4 py-3.5">
           {visibleChannels.map((id) => {
             const ch = mix.channels[id];
             const isPreviewing = previewChannel === id;
@@ -276,6 +276,21 @@ export function AbletonConsole({
                     <p className="mt-0.5 text-[10px] text-zinc-400">
                       {ch.subtitle}
                     </p>
+                    {id === "percussion" && (
+                      <select
+                        value={mix.drumMode ?? "kit"}
+                        onChange={(e) =>
+                          onChange({
+                            ...mix,
+                            drumMode: e.target.value as "kit" | "drumpad",
+                          })
+                        }
+                        className="mt-1.5 w-full rounded-md border border-white/15 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-zinc-200 outline-none cursor-pointer hover:border-white/30"
+                      >
+                        <option value="kit">Batteria (Acustica)</option>
+                        <option value="drumpad">Drumpad (Elettronica)</option>
+                      </select>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
