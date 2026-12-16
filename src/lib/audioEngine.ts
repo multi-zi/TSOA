@@ -244,11 +244,11 @@ class ElectronicWebAudioEngine {
 
   private preloadActiveInstruments(mix: MixState): void {
     if (!this.ctx) return;
-    const toLoad = new Set<SampleInstrumentId>(["piano", "contrabass", "violin", "flute", "trumpet"]);
+    const toLoad = new Set<SampleInstrumentId>(["piano", "contrabass", "violin", "guitar-acoustic", "trumpet"]);
     const mapByChannel: Partial<Record<ChannelId, SampleInstrumentId[]>> = {
       strings: ["violin", "cello", "contrabass", "harp", "guitar-acoustic", "guitar-electric"],
       synth: ["trumpet", "french-horn", "trombone", "tuba"],
-      woodwinds: ["flute", "clarinet", "saxophone", "bassoon", "french-horn"],
+      woodwinds: ["piano", "guitar-electric", "guitar-acoustic", "organ", "harp", "french-horn"],
       keyboards: ["piano", "organ", "harmonium", "xylophone"],
       percussion: ["xylophone", "harp", "contrabass"],
     };
@@ -603,10 +603,11 @@ class ElectronicWebAudioEngine {
         if (saturation > 55 && lightness <= 55) return "guitar-acoustic";
         return "violin";
       case "woodwinds":
-        if (lightness < 30) return "bassoon";
-        if (lightness > 64) return "flute";
-        if (saturation > 64) return "saxophone";
-        return "clarinet";
+        if (lightness > 76 && saturation < 32) return "harp"; // Clavicembalo (poco)
+        if (lightness < 36) return "organ"; // Organo
+        if (saturation > 60) return "guitar-electric"; // Chitarra elettrica
+        if (saturation >= 32 && lightness <= 62) return "guitar-acoustic"; // Chitarra classica
+        return "piano"; // Piano elettrico
       case "keyboards":
         if (lightness > 74) return "xylophone";
         if (saturation > 66 && lightness > 45) return "organ";
@@ -1229,7 +1230,7 @@ class ElectronicWebAudioEngine {
       strings: "violin",
       brass: "trumpet",
       synth: "organ",
-      woodwinds: "flute",
+      woodwinds: "piano",
       keyboards: "piano",
       percussion: "xylophone",
       piano: "piano",

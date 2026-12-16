@@ -433,7 +433,7 @@ export function createDefaultMixState(
           hueMin: 0,
           hueMax: 360,
           satMin: 0,
-          satMax: 16,
+          satMax: 12,
           lightMin: 0,
           lightMax: 100,
         },
@@ -451,7 +451,7 @@ export function createDefaultMixState(
         instrument: "strings",
         hsl: {
           hueMin: 105,
-          hueMax: 195,
+          hueMax: 172,
           satMin: 8,
           satMax: 100,
           lightMin: 10,
@@ -480,8 +480,8 @@ export function createDefaultMixState(
       },
       woodwinds: {
         id: "woodwinds",
-        label: "Legni",
-        subtitle: "Ciani / Blu / Viola (Flauti, Oboe, Clarinetto, Sax, Fagotto)",
+        label: "Piano & Chitarre",
+        subtitle: "Ciani / Blu / Viola (Piano el., Chitarre, Organo, Clavicembalo)",
         color: "#38bdf8",
         gain: gainFromCoverage("woodwinds", 0.72),
         pan: -0.12,
@@ -490,9 +490,9 @@ export function createDefaultMixState(
         filterFreq: 5800,
         instrument: "woodwinds",
         hsl: {
-          hueMin: 195,
+          hueMin: 172,
           hueMax: 320,
-          satMin: 8,
+          satMin: 6,
           satMax: 100,
           lightMin: 10,
           lightMax: 94,
@@ -1109,11 +1109,11 @@ function buildDrumSignature(
       if (px.l <= 34) quarterDark[q]++;
       if (px.l >= 66) quarterBright[q]++;
 
-      if (px.l <= 30) {
+      if (px.l <= 24 && px.s <= 14) {
         blackCount++;
-      } else if (px.l >= 68) {
+      } else if (px.l >= 72 && px.s <= 18) {
         whiteCount++;
-      } else if (px.s <= 28) {
+      } else if (px.s <= 12) {
         grayCount++;
       }
     }
@@ -2065,7 +2065,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       motifMap.set(Math.min(stepsPerBar - 1, Math.max(0, m.step)), m.degreeOffset);
     }
 
-    // Local bar Black / Gray / White ratios (combining global DrumSignature % with local bar presence)
+    // Local bar Black / Gray / White ratios (true achromatic pixels only)
     let barWhite = 0;
     let barBlack = 0;
     let barGray = 0;
@@ -2074,10 +2074,9 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       for (let y = 0; y < grid.rows; y++) {
         const px = grid.pixels[y * grid.cols + x];
         barCells++;
-        const isNearWhiteHighlight = px.l >= 68 && px.s <= 35;
-        if (matchesHsl(px, mix.channels.percussion.hsl) || isNearWhiteHighlight) {
-          if (px.l >= 68) barWhite++;
-          else if (px.l <= 30) barBlack++;
+        if (matchesHsl(px, mix.channels.percussion.hsl)) {
+          if (px.l >= 72) barWhite++;
+          else if (px.l <= 24) barBlack++;
           else barGray++;
         }
       }
@@ -2085,9 +2084,11 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
     const barWhiteR = barWhite / Math.max(1, barCells);
     const barBlackR = barBlack / Math.max(1, barCells);
     const barGrayR = barGray / Math.max(1, barCells);
-    const effBlack = barBlackR * 0.65 + drumSig.blackPct * 0.35;
-    const effGray = barGrayR * 0.65 + drumSig.grayPct * 0.35;
-    const effWhite = barWhiteR * 0.65 + drumSig.whitePct * 0.35;
+    // Gate on real local presence so drums don't fire where there's no black/gray/white,
+    // while using global percentages to scale density when present.
+    const effBlack = barBlackR >= 0.03 ? barBlackR * 0.7 + drumSig.blackPct * 0.3 : 0;
+    const effGray = barGrayR >= 0.03 ? barGrayR * 0.7 + drumSig.grayPct * 0.3 : 0;
+    const effWhite = barWhiteR >= 0.03 ? barWhiteR * 0.7 + drumSig.whitePct * 0.3 : 0;
     const barDrumTotal = effBlack + effGray + effWhite;
 
     const isTurnaround = b4 === 3;
@@ -2194,7 +2195,9 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const isOutroDrop = isFinalBar && s > halfBar;
 
       // 1. PERCUSSION — 16-piece Drum Kit + Pitched Percussion driven by global & local Black/Gray/White %
-      const hasEnoughDrumMass = barDrumTotal >= 0.05;
+      const percPool = bandSamples.percussion;
+      const percSample = pickRepresentative(percPool);
+      const hasEnoughDrumMass = barDrumTotal >= 0.05 && percPool.length > 0;
       const unleashDrums = barWhiteR + barGrayR >= 0.16;
       if (hasEnoughDrumMass && (arr.drumsMode !== "off" || unleashDrums) && !isDropOutWindow && !isOutroDrop) {
         const effectiveMode = unleashDrums ? "full" : arr.drumsMode;
@@ -2283,11 +2286,11 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
             saturation: 5,
             drumParts,
           });
-          if (cassa || kick || snare || tomHigh || tomMid || tomFloor || crash) {
+          if (percSample && (cassa || kick || snare || tomHigh || tomMid || tomFloor || crash)) {
             activePoints.push({
               channel: "percussion",
               label: mix.channels.percussion.label,
-              yNorm: cassa ? 0.82 : snare ? 0.5 : 0.2,
+              yNorm: percSample.yNorm,
               color: mix.channels.percussion.color,
               intensity: vel,
             });
@@ -2296,8 +2299,6 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       }
 
       // Pitched Percussion (Xylophone, Marimba, Vibraphone, Glockenspiel, Music Box, Tongue Drum, Timpani)
-      const percPool = bandSamples.percussion;
-      const percSample = pickRepresentative(percPool);
       const percCov = percPool.length / grid.rows;
       if (!isOutroDrop && percSample && percCov > 0.08 && (s === 0 || (motifMap.has(s) && isActiveGridStep))) {
         const regOct = percSample.px.l < 32 ? 2 : percSample.px.l > 68 ? 5 : 4;
