@@ -33,6 +33,8 @@ export function AbletonConsole({
 }: AbletonConsoleProps) {
   const [open, setOpen] = useState(false);
   const meterRefs = React.useRef<Partial<Record<ChannelId, HTMLDivElement | null>>>({});
+  const gainSliderRefs = React.useRef<Partial<Record<ChannelId, HTMLInputElement | null>>>({});
+  const gainTextRefs = React.useRef<Partial<Record<ChannelId, HTMLSpanElement | null>>>({});
   const lpfSliderRefs = React.useRef<Partial<Record<ChannelId, HTMLInputElement | null>>>({});
   const lpfTextRefs = React.useRef<Partial<Record<ChannelId, HTMLSpanElement | null>>>({});
   const visibleChannels = ORCHESTRAL_CHANNEL_ORDER;
@@ -43,10 +45,22 @@ export function AbletonConsole({
     const tick = () => {
       const levels = audioEngine.getMeterLevels();
       const liveLpf = audioEngine.getLiveLpf();
+      const liveGain = audioEngine.getLiveGain();
       for (const id of visibleChannels) {
         const el = meterRefs.current[id];
         if (el) {
           el.style.width = `${Math.round((levels[id] || 0) * 100)}%`;
+        }
+        const g = liveGain[id];
+        if (g !== undefined) {
+          const gSlider = gainSliderRefs.current[id];
+          if (gSlider && document.activeElement !== gSlider) {
+            gSlider.value = String(g);
+          }
+          const gTxt = gainTextRefs.current[id];
+          if (gTxt) {
+            gTxt.textContent = String(Math.round(g * 100));
+          }
         }
         const hz = liveLpf[id];
         if (hz) {
@@ -338,6 +352,9 @@ export function AbletonConsole({
                   <div className="flex items-center gap-2">
                     <span className="w-7 font-mono">GAIN</span>
                     <input
+                      ref={(el) => {
+                        gainSliderRefs.current[id] = el;
+                      }}
                       type="range"
                       min={0}
                       max={1.2}
@@ -348,7 +365,12 @@ export function AbletonConsole({
                       }
                       className="flex-1 accent-white cursor-pointer"
                     />
-                    <span className="w-7 text-right font-mono text-zinc-300">
+                    <span
+                      ref={(el) => {
+                        gainTextRefs.current[id] = el;
+                      }}
+                      className="w-7 text-right font-mono text-zinc-300"
+                    >
                       {Math.round(ch.gain * 100)}
                     </span>
                   </div>

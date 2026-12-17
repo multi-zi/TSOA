@@ -89,6 +89,9 @@ class ElectronicWebAudioEngine {
   private liveLpf: Record<ChannelId, number> = Object.fromEntries(
     ALL_CHANNEL_IDS.map((id) => [id, 5000])
   ) as Record<ChannelId, number>;
+  private liveGain: Record<ChannelId, number> = Object.fromEntries(
+    ALL_CHANNEL_IDS.map((id) => [id, 0.7])
+  ) as Record<ChannelId, number>;
 
   private currentScore: CompiledScore | null = null;
   private currentMix: MixState | null = null;
@@ -1317,6 +1320,7 @@ class ElectronicWebAudioEngine {
         }
         const targetGain = Math.min(1.25, cfg.gain * wfScale);
         bus.gain.gain.setTargetAtTime(targetGain, time, 0.055);
+        this.liveGain[id] = targetGain;
       }
     }
 
@@ -1570,6 +1574,10 @@ class ElectronicWebAudioEngine {
 
   getLiveLpf(): Record<ChannelId, number> {
     return { ...this.liveLpf };
+  }
+
+  getLiveGain(): Record<ChannelId, number> {
+    return { ...this.liveGain };
   }
 }
 
