@@ -250,8 +250,8 @@ export function AbletonConsole({
           </div>
         </div>
 
-        {/* 5 Orchestra Family Channel Strips */}
-        <div className="grid grid-cols-5 gap-2.5 overflow-x-auto px-4 py-3.5">
+        {/* 6 Orchestra Family Channel Strips */}
+        <div className="grid grid-cols-6 gap-2.5 overflow-x-auto px-4 py-3.5">
           {visibleChannels.map((id) => {
             const ch = mix.channels[id];
             const isPreviewing = previewChannel === id;

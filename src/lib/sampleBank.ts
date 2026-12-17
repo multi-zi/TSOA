@@ -90,10 +90,10 @@ export const INSTRUMENT_META: Record<SampleInstrumentId, InstrumentPresetMeta> =
 };
 
 const INSTRUMENT_NOTES: Record<SampleInstrumentId, string[]> = {
-  violin: ["A3", "C4", "E4", "G4", "A4", "C5", "E5", "G5", "A5", "C6", "E6", "G6", "A6", "C7"],
+  violin: ["G3", "A3", "C4", "E4", "G4", "A4", "C5", "E5", "G5", "A5", "C6", "E6", "G6", "A6", "C7"],
   cello: ["C2", "E2", "G2", "A2", "C3", "E3", "G3", "A3", "C4", "E4", "G4", "A4", "C5"],
   contrabass: ["Fs1", "G1", "As1", "C2", "D2", "E2", "Fs2", "Gs2", "A2", "Cs3", "E3", "Gs3", "B3"],
-  "bass-electric": ["Cs1", "E1", "G1", "As1", "Cs2", "E2", "G2", "As2", "Cs3", "E3", "G3", "As3", "Cs4", "E4", "G4", "As4"],
+  "bass-electric": ["Cs1", "E1", "G1", "As1", "Cs2", "E2", "G2", "As2", "Cs3", "E3", "G3", "As3", "Cs4", "E4", "G4", "As4", "Cs5"],
   flute: ["C4", "E4", "A4", "C5", "E5", "A5", "C6", "E6", "A6", "C7"],
   clarinet: ["D3", "F3", "As3", "D4", "F4", "As4", "D5", "F5", "As5", "D6", "Fs6"],
   "french-horn": ["A1", "C2", "Ds2", "G2", "D3", "F3", "A3", "C4", "D5", "F5"],
@@ -297,3 +297,85 @@ class ToneJsSampleBank {
 }
 
 export const sampleBank = new ToneJsSampleBank();
+
+export type DrumSampleId =
+  | "kick"
+  | "snare"
+  | "rimshot"
+  | "sideStick"
+  | "hat"
+  | "openHat"
+  | "pedalHat"
+  | "tomHigh"
+  | "tomMid"
+  | "tomFloor"
+  | "crash"
+  | "ride"
+  | "rideBell"
+  | "splash"
+  | "cowbell"
+  | "tambourine";
+
+const DRUM_SAMPLE_PATHS: Record<DrumSampleId, string> = {
+  kick: "Kicks/Black Kick 22 v4.wav",
+  snare: "Snares/Black Snare v4.wav",
+  rimshot: "Snares/Black Snare Rim v4.wav",
+  sideStick: "Snares/Sidestick v4.wav",
+  hat: "Hi-Hats/Hat Closed v4.wav",
+  openHat: "Hi-Hats/Hat Semi Open v4.wav",
+  pedalHat: "Hi-Hats/Hat Pedal v4.wav",
+  tomHigh: "Toms/Black Tom 12 v4.wav",
+  tomMid: "Toms/Black Tom 13 v4.wav",
+  tomFloor: "Toms/Black Floor Tom 16 v4.wav",
+  crash: "Cymbals/Crash 16 v4.wav",
+  ride: "Cymbals/Ride 20 v3.wav",
+  rideBell: "Cymbals/Ride 20 Bell v4.wav",
+  splash: "Cymbals/Splash 10 v4.wav",
+  cowbell: "Percussion/Cowbell v4.wav",
+  tambourine: "Percussion/Tambourine v4.wav",
+};
+
+class AvlDrumSampleBank {
+  private buffers = new Map<DrumSampleId, AudioBuffer>();
+  private loading = new Map<DrumSampleId, Promise<void>>();
+  private preloaded = false;
+
+  async loadDrum(ctx: AudioContext, id: DrumSampleId): Promise<void> {
+    if (this.buffers.has(id)) return;
+    const inflight = this.loading.get(id);
+    if (inflight) return inflight;
+
+    const p = (async () => {
+      try {
+        const url = `/api/drum-sample?path=${encodeURIComponent(DRUM_SAMPLE_PATHS[id])}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const arr = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr);
+        this.buffers.set(id, decoded);
+      } catch {
+        // Ignore network/decode error so synth fallback continues smoothly
+      }
+    })();
+
+    this.loading.set(id, p);
+    return p;
+  }
+
+  preloadDrums(ctx: AudioContext): void {
+    if (this.preloaded) return;
+    this.preloaded = true;
+    const ids = Object.keys(DRUM_SAMPLE_PATHS) as DrumSampleId[];
+    ids.forEach((id, idx) => {
+      window.setTimeout(() => {
+        void this.loadDrum(ctx, id);
+      }, idx * 45);
+    });
+  }
+
+  getBuffer(id: DrumSampleId): AudioBuffer | null {
+    return this.buffers.get(id) ?? null;
+  }
+}
+
+export const drumSampleBank = new AvlDrumSampleBank();

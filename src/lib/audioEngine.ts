@@ -8,6 +8,8 @@ import {
   StepEvent,
 } from "./synesthesia";
 import {
+  drumSampleBank,
+  DrumSampleId,
   INSTRUMENT_META,
   sampleBank,
   SampleInstrumentId,
@@ -71,6 +73,7 @@ class ElectronicWebAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private sidechainDuckBus: GainNode | null = null;
   private delayNode: DelayNode | null = null;
   private delayFeedback: GainNode | null = null;
@@ -97,6 +100,7 @@ class ElectronicWebAudioEngine {
   private nextStepTime = 0;
   private timerId: number | null = null;
   private activeVoices: ActiveVoice[] = [];
+  private lastSynthFreq: number | null = null;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -122,6 +126,12 @@ class ElectronicWebAudioEngine {
     await this.unlock();
 
     if (this.masterGain) {
+      if (this.analyser) {
+        const targetFft = lightMode ? 1024 : 2048;
+        if (this.analyser.fftSize !== targetFft) {
+          this.analyser.fftSize = targetFft;
+        }
+      }
       this.applyMixState(mix);
       return;
     }
@@ -137,6 +147,14 @@ class ElectronicWebAudioEngine {
     this.masterGain.gain.value = 0.5;
     this.compressor.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
+
+    // Parallel non-destructive tap after master compressor/gain for real-time spectrogram
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = lightMode ? 1024 : 2048;
+    this.analyser.smoothingTimeConstant = 0.78;
+    this.analyser.minDecibels = -90;
+    this.analyser.maxDecibels = -10;
+    this.masterGain.connect(this.analyser);
 
     // Sidechain ducking bus: non-drum channels route through here so every Kick punches cleanly through!
     this.sidechainDuckBus = ctx.createGain();
@@ -244,12 +262,13 @@ class ElectronicWebAudioEngine {
 
   private preloadActiveInstruments(mix: MixState): void {
     if (!this.ctx) return;
-    const toLoad = new Set<SampleInstrumentId>(["piano", "contrabass", "violin", "guitar-acoustic", "trumpet"]);
+    const toLoad = new Set<SampleInstrumentId>(["piano", "violin", "guitar-acoustic", "organ", "bass-electric"]);
     const mapByChannel: Partial<Record<ChannelId, SampleInstrumentId[]>> = {
-      strings: ["violin", "cello", "contrabass", "harp", "guitar-acoustic", "guitar-electric"],
-      synth: ["trumpet", "french-horn", "trombone", "tuba"],
-      woodwinds: ["piano", "guitar-electric", "guitar-acoustic", "organ", "harp", "french-horn"],
-      keyboards: ["piano", "organ", "harmonium", "xylophone"],
+      bass: ["bass-electric"],
+      strings: ["guitar-electric", "guitar-acoustic"],
+      synth: [],
+      woodwinds: ["piano", "organ"],
+      keyboards: ["violin"],
       percussion: ["xylophone", "harp", "contrabass"],
     };
     for (const [chId, list] of Object.entries(mapByChannel) as Array<
@@ -261,6 +280,9 @@ class ElectronicWebAudioEngine {
       }
     }
     sampleBank.preloadInstruments(this.ctx, Array.from(toLoad));
+    if (!mix.channels.percussion?.mute) {
+      drumSampleBank.preloadDrums(this.ctx);
+    }
   }
 
   applyMixState(mix: MixState): void {
@@ -343,6 +365,63 @@ class ElectronicWebAudioEngine {
   stop(): void {
     this.pause();
     this.stepCursor = 0;
+    this.lastSynthFreq = null;
+  }
+
+  getAnalyserNode(): AnalyserNode | null {
+    return this.analyser;
+  }
+
+  getSampleRate(): number {
+    return this.ctx?.sampleRate ?? 48000;
+  }
+
+  getFrequencyBinCount(): number {
+    return this.analyser?.frequencyBinCount ?? 0;
+  }
+
+  fillFrequencyData(target: Uint8Array<ArrayBuffer>): void {
+    if (!this.analyser) {
+      target.fill(0);
+      return;
+    }
+    this.analyser.getByteFrequencyData(target);
+  }
+
+  dispose(): void {
+    this.stop();
+    try {
+      this.analyser?.disconnect();
+      this.masterGain?.disconnect();
+      this.compressor?.disconnect();
+      this.sidechainDuckBus?.disconnect();
+      this.delaySend?.disconnect();
+      this.delayNode?.disconnect();
+      this.delayFeedback?.disconnect();
+      this.reverbSend?.disconnect();
+      this.reverbNode?.disconnect();
+      for (const bus of Object.values(this.buses)) {
+        bus?.filter.disconnect();
+        bus?.panner.disconnect();
+        bus?.gain.disconnect();
+      }
+    } catch {
+      // ignore disconnect errors during teardown
+    }
+    this.analyser = null;
+    this.masterGain = null;
+    this.compressor = null;
+    this.sidechainDuckBus = null;
+    this.delaySend = null;
+    this.delayNode = null;
+    this.delayFeedback = null;
+    this.reverbSend = null;
+    this.reverbNode = null;
+    this.buses = {};
+    if (this.ctx && this.ctx.state !== "closed") {
+      void this.ctx.close().catch(() => {});
+    }
+    this.ctx = null;
   }
 
   private stopAllVoices(fadeSec = 0.06): void {
@@ -585,35 +664,20 @@ class ElectronicWebAudioEngine {
   private resolveSampleInstrument(
     kind: OrchestraStepEvent["kind"],
     lightness: number,
-    saturation: number,
-    useBrassAccent?: boolean
+    saturation: number
   ): SampleInstrumentId {
-    if (useBrassAccent && (kind === "synth" || kind === "woodwinds")) {
-      if (lightness < 28) return "tuba";
-      if (lightness < 44) return "trombone";
-      if (saturation > 62 || lightness > 58) return "trumpet";
-      return "french-horn";
-    }
     switch (kind) {
+      case "bass":
+        return "bass-electric";
       case "strings":
-        if (lightness < 26) return "contrabass";
-        if (lightness < 42) return "cello";
-        if (lightness > 68 && saturation < 45) return "harp";
-        if (saturation > 70 && lightness > 48) return "guitar-electric";
-        if (saturation > 55 && lightness <= 55) return "guitar-acoustic";
-        return "violin";
+        // Verdi/Smeraldo -> solo Chitarra elettrica o acustica
+        return saturation > 56 || lightness > 55 ? "guitar-electric" : "guitar-acoustic";
       case "woodwinds":
-        if (lightness > 76 && saturation < 32) return "harp"; // Clavicembalo (poco)
-        if (lightness < 36) return "organ"; // Organo
-        if (saturation > 60) return "guitar-electric"; // Chitarra elettrica
-        if (saturation >= 32 && lightness <= 62) return "guitar-acoustic"; // Chitarra classica
-        return "piano"; // Piano elettrico
+        // Ciani/Azzurri/Blu -> Piano elettrico e Organo
+        return lightness < 42 || saturation < 38 ? "organ" : "piano";
       case "keyboards":
-        if (lightness > 74) return "xylophone";
-        if (saturation > 66 && lightness > 45) return "organ";
-        if (lightness < 40) return "harmonium";
-        if (saturation < 35) return "harp";
-        return "piano";
+        // Gialli -> Violino
+        return "violin";
       case "percussion":
         if (lightness < 34) return "contrabass";
         if (lightness > 66) return "xylophone";
@@ -621,6 +685,76 @@ class ElectronicWebAudioEngine {
       default:
         return "piano";
     }
+  }
+
+  private playKarplusStrongNote(
+    busId: ChannelId,
+    freq: number,
+    time: number,
+    duration: number,
+    peakGain: number,
+    bright: boolean,
+    panOffset = 0
+  ): void {
+    if (!this.ctx) return;
+    const bus = this.buses[busId];
+    if (!bus) return;
+
+    const sr = this.ctx.sampleRate;
+    const len = Math.max(256, Math.floor(sr * Math.min(2.4, Math.max(0.25, duration))));
+    const delaySamples = Math.max(2, Math.round(sr / Math.max(30, freq)));
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+
+    // Seed delay line with filtered noise burst
+    const ring = new Float32Array(delaySamples);
+    let lp = 0;
+    for (let i = 0; i < delaySamples; i++) {
+      const white = Math.random() * 2 - 1;
+      lp = lp * (bright ? 0.35 : 0.65) + white * (bright ? 0.65 : 0.35);
+      ring[i] = lp;
+    }
+
+    const damp = bright ? 0.996 : 0.992;
+    let prev = 0;
+    for (let i = 0; i < len; i++) {
+      const idx = i % delaySamples;
+      const cur = ring[idx];
+      out[i] = cur;
+      const nextVal = ((cur + prev) * 0.5) * damp;
+      prev = cur;
+      ring[idx] = nextVal;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(peakGain, time);
+    env.gain.setTargetAtTime(0.0001, time + Math.max(0.08, duration * 0.8), 0.14);
+
+    if (panOffset !== 0) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, panOffset)), time);
+      src.connect(env);
+      env.connect(panner);
+      panner.connect(bus.filter);
+      src.onended = () => {
+        src.disconnect();
+        env.disconnect();
+        panner.disconnect();
+      };
+    } else {
+      src.connect(env);
+      env.connect(bus.filter);
+      src.onended = () => {
+        src.disconnect();
+        env.disconnect();
+      };
+    }
+
+    src.start(time);
+    src.stop(time + duration + 0.35);
+    this.meterPeaks[busId] = Math.min(1, peakGain * 1.4);
   }
 
   private playSampledNote(
@@ -810,19 +944,19 @@ class ElectronicWebAudioEngine {
       const isDrumPad = this.currentMix?.drumMode === "drumpad";
 
       if (isDrumPad) {
-        // DRUMPAD (Electronic 808/909 pads)
+        // DRUMPAD (Electronic 808/909 pads — balanced gain)
         if (d.cassa) {
-          this.playSynthNote("percussion", 135, time, 0.34, velHuman * 0.72, "sine", 0.002, 2400, 36, 1.5);
-          this.playSynthNote("percussion", 280, time, 0.035, velHuman * 0.36, "triangle", 0.001, 2200, 75, 1.2);
-          this.meterPeaks.percussion = Math.min(1, velHuman * 1.15);
+          this.playSynthNote("percussion", 135, time, 0.34, velHuman * 0.52, "sine", 0.002, 2400, 36, 1.5);
+          this.playSynthNote("percussion", 280, time, 0.035, velHuman * 0.25, "triangle", 0.001, 2200, 75, 1.2);
+          this.meterPeaks.percussion = Math.min(1, velHuman * 0.85);
         }
         if (d.kick) {
-          this.playSynthNote("percussion", 240, time, 0.06, velHuman * 0.48, "sine", 0.001, 2800, 68, 1.8);
+          this.playSynthNote("percussion", 240, time, 0.06, velHuman * 0.34, "sine", 0.001, 2800, 68, 1.8);
         }
         if (d.snare) {
           const t = time + humanize(0.003);
-          this.playSynthNote("percussion", 220, t, 0.08, velHuman * 0.32, "sine", 0.001, 1400, 120, 1.4);
-          this.triggerNoiseBurst("percussion", t, "bandpass", 1600, 1.2, velHuman * 0.28, 0.14);
+          this.playSynthNote("percussion", 220, t, 0.08, velHuman * 0.24, "sine", 0.001, 1400, 120, 1.4);
+          this.triggerNoiseBurst("percussion", t, "bandpass", 1600, 1.2, velHuman * 0.2, 0.14);
         }
         if (d.rimshot) {
           this.playSynthNote("percussion", 920, time, 0.025, velHuman * 0.26, "square", 0.001, 2800, 480, 1.8);
@@ -865,60 +999,133 @@ class ElectronicWebAudioEngine {
         return;
       }
 
-      // BATTERIA (Acoustic / Orchestral Drum Kit)
+      // BATTERIA (Acoustic AVL Drumkits .wav samples, with seamless synth fallback while loading)
+      const playAcousticHit = (
+        id: DrumSampleId,
+        hitTime: number,
+        gainLevel: number,
+        playbackRate = 1
+      ): boolean => {
+        if (!this.ctx) return false;
+        const bus = this.buses.percussion;
+        if (!bus) return false;
+        const buf = drumSampleBank.getBuffer(id);
+        if (!buf) {
+          void drumSampleBank.loadDrum(this.ctx, id);
+          return false;
+        }
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        if (playbackRate !== 1) {
+          src.playbackRate.setValueAtTime(playbackRate, hitTime);
+        }
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(Math.min(1.1, Math.max(0.02, gainLevel)), hitTime);
+        src.connect(g);
+        g.connect(bus.filter);
+        src.start(hitTime);
+        src.onended = () => {
+          src.disconnect();
+          g.disconnect();
+        };
+        this.meterPeaks.percussion = Math.min(
+          1,
+          Math.max(this.meterPeaks.percussion, gainLevel * 0.9)
+        );
+        return true;
+      };
+
+      const triggerSidechainOnly = (hitTime: number) => {
+        const anySolo = this.currentMix
+          ? Object.values(this.currentMix.channels).some((c) => c.solo)
+          : false;
+        const percCh = this.currentMix?.channels.percussion;
+        const audible = percCh
+          ? anySolo
+            ? percCh.solo
+            : !percCh.mute && percCh.gain > 0.05
+          : true;
+        const sidechainDepth = this.currentMix?.sidechainDepth ?? 0.3;
+        const duckGain = Math.max(0.25, 1 - 0.58 * sidechainDepth);
+        if (this.sidechainDuckBus && audible && sidechainDepth > 0.02) {
+          const g = this.sidechainDuckBus.gain;
+          g.cancelScheduledValues(hitTime);
+          g.setValueAtTime(1.0, hitTime);
+          g.linearRampToValueAtTime(duckGain, hitTime + 0.012);
+          g.exponentialRampToValueAtTime(1.0, hitTime + 0.19);
+        }
+      };
+
       if (d.cassa) {
-        this.triggerPunchyKick(time, velHuman, Boolean(d.kickAccent), "percussion");
+        if (playAcousticHit("kick", time, velHuman * (d.kickAccent ? 0.66 : 0.54))) {
+          triggerSidechainOnly(time);
+        } else {
+          this.triggerPunchyKick(time, velHuman * 0.75, Boolean(d.kickAccent), "percussion");
+        }
       }
       if (d.kick) {
-        this.playSynthNote("percussion", 210, time, 0.075, velHuman * 0.44, "triangle", 0.002, 2200, 90, 1.4);
+        if (!playAcousticHit("kick", time, velHuman * 0.38, 1.12)) {
+          this.playSynthNote("percussion", 210, time, 0.075, velHuman * 0.3, "triangle", 0.002, 2200, 90, 1.4);
+        }
       }
       if (d.snare) {
         const t = time + humanize(0.004);
-        this.playSynthNote("percussion", 180, t, 0.1, velHuman * 0.34, "triangle", 0.002, 1100, 140, 1.2);
-        this.triggerNoiseBurst("percussion", t, "bandpass", 1850, 0.9, velHuman * 0.24, 0.15);
+        if (!playAcousticHit("snare", t, velHuman * 0.5)) {
+          this.playSynthNote("percussion", 180, t, 0.1, velHuman * 0.24, "triangle", 0.002, 1100, 140, 1.2);
+          this.triggerNoiseBurst("percussion", t, "bandpass", 1850, 0.9, velHuman * 0.18, 0.15);
+        }
       }
-      if (d.rimshot) {
-        this.playSynthNote("percussion", 420, time, 0.045, velHuman * 0.26, "triangle", 0.001, 3200, 220, 2.2);
-        this.triggerNoiseBurst("percussion", time, "bandpass", 3100, 1.6, velHuman * 0.16, 0.05);
+      if (d.rimshot && !playAcousticHit("rimshot", time, velHuman * 0.4)) {
+        this.playSynthNote("percussion", 420, time, 0.045, velHuman * 0.2, "triangle", 0.001, 3200, 220, 2.2);
+        this.triggerNoiseBurst("percussion", time, "bandpass", 3100, 1.6, velHuman * 0.12, 0.05);
       }
-      if (d.sideStick) {
-        this.playSynthNote("percussion", 780, time, 0.032, velHuman * 0.22, "triangle", 0.001, 2400, 620, 2.5);
+      if (d.sideStick && !playAcousticHit("sideStick", time, velHuman * 0.36)) {
+        this.playSynthNote("percussion", 780, time, 0.032, velHuman * 0.18, "triangle", 0.001, 2400, 620, 2.5);
       }
-      if (d.tomHigh) {
-        this.playSynthNote("percussion", 240, time, 0.14, velHuman * 0.28, "sine", 0.002, 680, 135, 1.4);
+      if (d.tomHigh && !playAcousticHit("tomHigh", time, velHuman * 0.46)) {
+        this.playSynthNote("percussion", 240, time, 0.14, velHuman * 0.22, "sine", 0.002, 680, 135, 1.4);
       }
-      if (d.tomMid) {
-        this.playSynthNote("percussion", 170, time, 0.16, velHuman * 0.3, "sine", 0.002, 540, 98, 1.4);
+      if (d.tomMid && !playAcousticHit("tomMid", time, velHuman * 0.48)) {
+        this.playSynthNote("percussion", 170, time, 0.16, velHuman * 0.24, "sine", 0.002, 540, 98, 1.4);
       }
-      if (d.tomFloor) {
-        this.playSynthNote("percussion", 115, time, 0.2, velHuman * 0.34, "sine", 0.003, 400, 62, 1.5);
+      if (d.tomFloor && !playAcousticHit("tomFloor", time, velHuman * 0.52)) {
+        this.playSynthNote("percussion", 115, time, 0.2, velHuman * 0.26, "sine", 0.003, 400, 62, 1.5);
       }
-      if (d.hat || d.openHat || d.pedalHat) {
+      if (d.openHat) {
         const t = time + humanize(0.005);
-        const freq = d.openHat ? 4800 : d.pedalHat ? 6400 : 5800;
-        const decay = d.openHat ? 0.18 : d.pedalHat ? 0.03 : 0.045;
-        const peak = velHuman * (d.openHat ? 0.095 : d.pedalHat ? 0.045 : 0.058);
-        this.triggerNoiseBurst("percussion", t, "highpass", freq, 0.6, peak, decay);
+        if (!playAcousticHit("openHat", t, velHuman * 0.32)) {
+          this.triggerNoiseBurst("percussion", t, "highpass", 4800, 0.6, velHuman * 0.07, 0.18);
+        }
+      } else if (d.pedalHat) {
+        const t = time + humanize(0.005);
+        if (!playAcousticHit("pedalHat", t, velHuman * 0.28)) {
+          this.triggerNoiseBurst("percussion", t, "highpass", 6400, 0.6, velHuman * 0.035, 0.03);
+        }
+      } else if (d.hat) {
+        const t = time + humanize(0.005);
+        if (!playAcousticHit("hat", t, velHuman * 0.3)) {
+          this.triggerNoiseBurst("percussion", t, "highpass", 5800, 0.6, velHuman * 0.042, 0.045);
+        }
       }
-      if (d.crash) {
-        this.triggerNoiseBurst("percussion", time, "highpass", 3400, 0.5, velHuman * 0.16, 0.65);
+      if (d.crash && !playAcousticHit("crash", time, velHuman * 0.34)) {
+        this.triggerNoiseBurst("percussion", time, "highpass", 3400, 0.5, velHuman * 0.12, 0.65);
       }
-      if (d.ride) {
-        this.triggerNoiseBurst("percussion", time, "bandpass", 4600, 1.1, velHuman * 0.08, 0.35);
+      if (d.ride && !playAcousticHit("ride", time, velHuman * 0.3)) {
+        this.triggerNoiseBurst("percussion", time, "bandpass", 4600, 1.1, velHuman * 0.06, 0.35);
       }
-      if (d.rideBell) {
-        this.playSynthNote("percussion", 2450, time, 0.28, velHuman * 0.12, "sine", 0.001);
-        this.playSynthNote("percussion", 3680, time, 0.18, velHuman * 0.06, "triangle", 0.001);
+      if (d.rideBell && !playAcousticHit("rideBell", time, velHuman * 0.34)) {
+        this.playSynthNote("percussion", 2450, time, 0.28, velHuman * 0.09, "sine", 0.001);
+        this.playSynthNote("percussion", 3680, time, 0.18, velHuman * 0.04, "triangle", 0.001);
       }
-      if (d.splash) {
-        this.triggerNoiseBurst("percussion", time, "highpass", 5200, 0.7, velHuman * 0.13, 0.25);
+      if (d.splash && !playAcousticHit("splash", time, velHuman * 0.32)) {
+        this.triggerNoiseBurst("percussion", time, "highpass", 5200, 0.7, velHuman * 0.09, 0.25);
       }
-      if (d.cowbell) {
-        this.playSynthNote("percussion", 560, time, 0.12, velHuman * 0.14, "square", 0.001, 1800, 560, 1.2);
-        this.playSynthNote("percussion", 845, time, 0.11, velHuman * 0.12, "triangle", 0.001);
+      if (d.cowbell && !playAcousticHit("cowbell", time, velHuman * 0.32)) {
+        this.playSynthNote("percussion", 560, time, 0.12, velHuman * 0.1, "square", 0.001, 1800, 560, 1.2);
+        this.playSynthNote("percussion", 845, time, 0.11, velHuman * 0.09, "triangle", 0.001);
       }
-      if (d.tambourine) {
-        this.triggerNoiseBurst("percussion", time + humanize(0.004), "highpass", 7400, 0.8, velHuman * 0.065, 0.09);
+      if (d.tambourine && !playAcousticHit("tambourine", time + humanize(0.004), velHuman * 0.3)) {
+        this.triggerNoiseBurst("percussion", time + humanize(0.004), "highpass", 7400, 0.8, velHuman * 0.048, 0.09);
       }
       return;
     }
@@ -926,33 +1133,102 @@ class ElectronicWebAudioEngine {
     const noteList = ev.notes && ev.notes.length > 0 ? ev.notes : ev.note ? [ev.note] : [];
     const chordScale = 1 / Math.sqrt(Math.max(1, noteList.length));
 
-    // Sintetizzatori (Rossi/Arancioni) — usa Ottoni solo su alcune tonalità di Viola/Magenta!
-    if (ev.kind === "synth" && !ev.useBrassAccent) {
+    // Sintetizzatori (Rossi/Arancioni/Magenta) — modello Theremin (djgoons.com/it/suonare/theremin):
+    // Sine/Triangle puro + Vibrato LFO 5.5 Hz (14 cents) + Glide/Portamento morbido
+    if (ev.kind === "synth") {
       const style = ev.synthStyle ?? "pad";
-      const baseVel = velHuman * chordScale * (style === "pad" ? 0.14 : style === "lead" ? 0.16 : 0.18);
-      const atk = style === "pad" ? 0.2 : style === "lead" ? 0.048 : 0.016;
+      const wave: OscillatorType =
+        style === "lead" || ev.saturation > 64 ? "triangle" : "sine";
+      const baseVel = velHuman * chordScale * (style === "pad" ? 0.22 : 0.26);
+      const atk = style === "pad" ? 0.14 : 0.045;
       const synthDur = ev.durationSec * 1.45;
-      const cutoff = Math.min(style === "pad" ? 2800 : 4200, Math.max(420, ev.cutoff));
-      const res = style === "lead" ? 2.2 : 1.1;
+      const vibratoDepth = style === "pad" ? 18 : 14;
+      const vibratoRate = 5.5;
+
+      if (noteList.length === 1 && this.ctx && this.buses[busId]) {
+        const targetFreq = noteToFreq(noteList[0]);
+        const bus = this.buses[busId]!;
+        const startFreq = this.lastSynthFreq ?? targetFreq;
+        this.lastSynthFreq = targetFreq;
+
+        const osc = this.ctx.createOscillator();
+        const env = this.ctx.createGain();
+        const lfo = this.ctx.createOscillator();
+        const lfoGain = this.ctx.createGain();
+
+        osc.type = wave;
+        osc.frequency.setValueAtTime(startFreq, time);
+        if (startFreq !== targetFreq) {
+          osc.frequency.setTargetAtTime(targetFreq, time, 0.016); // ~48ms smooth Theremin glide
+        }
+
+        lfo.type = "sine";
+        lfo.frequency.setValueAtTime(vibratoRate, time);
+        lfoGain.gain.setValueAtTime(vibratoDepth, time);
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.detune);
+
+        env.gain.setValueAtTime(0.0001, time);
+        env.gain.linearRampToValueAtTime(baseVel, time + atk);
+        env.gain.setTargetAtTime(0.0001, time + Math.max(atk + 0.04, synthDur), 0.12);
+
+        if (ev.panOffset !== 0) {
+          const panner = this.ctx.createStereoPanner();
+          panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, ev.panOffset)), time);
+          osc.connect(env);
+          env.connect(panner);
+          panner.connect(bus.filter);
+          osc.onended = () => {
+            osc.disconnect();
+            lfo.disconnect();
+            lfoGain.disconnect();
+            env.disconnect();
+            panner.disconnect();
+          };
+        } else {
+          osc.connect(env);
+          env.connect(bus.filter);
+          osc.onended = () => {
+            osc.disconnect();
+            lfo.disconnect();
+            lfoGain.disconnect();
+            env.disconnect();
+          };
+        }
+
+        osc.start(time);
+        lfo.start(time);
+        const stopAt = time + synthDur + 0.45;
+        osc.stop(stopAt);
+        lfo.stop(stopAt);
+        this.meterPeaks[busId] = Math.min(1, baseVel * 1.8);
+        return;
+      }
 
       noteList.forEach((n, idx) => {
         const freq = noteToFreq(n);
         const t = time + idx * 0.008 + humanize(0.004);
-        if (style === "pad") {
-          this.playSynthNote(busId, freq, t, synthDur, baseVel, "sawtooth", atk, cutoff, 520, res, -7, ev.panOffset);
-          this.playSynthNote(busId, freq, t, synthDur, baseVel * 0.85, "triangle", atk, cutoff, 520, 1, 7, -ev.panOffset);
-        } else if (style === "lead") {
-          this.playSynthNote(busId, freq, t, synthDur, baseVel, "sawtooth", atk, cutoff, 820, res, 0, ev.panOffset);
-          this.playSynthNote(busId, freq * 0.5, t, synthDur, baseVel * 0.45, "sine", atk, undefined, undefined, 1, 0, ev.panOffset);
-        } else {
-          this.playSynthNote(busId, freq, t, synthDur, baseVel, "triangle", atk, cutoff, 480, 1.4, -4, ev.panOffset);
-          this.playSynthNote(busId, freq * 2, t, synthDur * 0.45, baseVel * 0.25, "sine", 0.006, undefined, undefined, 1, 4, ev.panOffset);
-        }
+        this.playSynthNote(
+          busId,
+          freq,
+          t,
+          synthDur,
+          baseVel,
+          wave,
+          atk,
+          undefined,
+          undefined,
+          1,
+          0,
+          ev.panOffset,
+          vibratoDepth,
+          vibratoRate
+        );
       });
       return;
     }
 
-    const inst = this.resolveSampleInstrument(ev.kind, ev.lightness, ev.saturation, ev.useBrassAccent);
+    const inst = this.resolveSampleInstrument(ev.kind, ev.lightness, ev.saturation);
 
     let allOk = noteList.length > 0;
     const strumDelay = ev.kind === "strings" && noteList.length > 1 ? 0.018 : 0.006;
@@ -972,11 +1248,18 @@ class ElectronicWebAudioEngine {
     });
     if (allOk) return;
 
-    // Fallback clean triangle while sample buffers download
-    const fbVel = velHuman * 0.16 * chordScale;
-    const atk = ev.kind === "strings" ? 0.1 : ev.kind === "synth" || ev.kind === "woodwinds" ? 0.055 : 0.006;
+    // Fallback while sample buffers download: Karplus-Strong for plucked guitar/bass, clean triangle otherwise
+    const fbVel = velHuman * 0.2 * chordScale;
+    if (ev.kind === "strings" || ev.kind === "bass") {
+      const bright = ev.kind === "strings" && ev.saturation > 56;
+      for (const n of noteList) {
+        this.playKarplusStrongNote(busId, noteToFreq(n), time, ev.durationSec, fbVel, bright, ev.panOffset);
+      }
+      return;
+    }
+    const atk = ev.kind === "woodwinds" ? 0.055 : 0.006;
     for (const n of noteList) {
-      this.playSynthNote(busId, noteToFreq(n), time, ev.durationSec, fbVel, "triangle", atk, undefined, undefined, 1, 0, ev.panOffset);
+      this.playSynthNote(busId, noteToFreq(n), time, ev.durationSec, fbVel * 0.8, "triangle", atk, undefined, undefined, 1, 0, ev.panOffset);
     }
   }
 
@@ -1000,10 +1283,40 @@ class ElectronicWebAudioEngine {
           continue;
         }
         const cap = cfg.filterFreq;
-        const scaled = event.colAutoLpf;
+        const scaled = id === "bass" ? Math.round(event.colAutoLpf * 0.45) : event.colAutoLpf;
         const targetLpf = Math.max(250, Math.min(cap, scaled));
         bus.filter.frequency.setTargetAtTime(targetLpf, time, 0.045);
         this.liveLpf[id] = targetLpf;
+      }
+    }
+
+    // Dynamic Gain of all 6 lines driven live by the Waveform IRE bands
+    if (event.colWaveformBands) {
+      const wf = event.colWaveformBands;
+      const anySolo = Object.values(mix.channels).some((c) => c.solo);
+      for (const id of ALL_CHANNEL_IDS) {
+        const bus = this.buses[id];
+        const cfg = mix.channels[id];
+        if (!bus || !cfg) continue;
+        const audible = anySolo ? cfg.solo : !cfg.mute;
+        if (!audible) continue;
+
+        let wfScale = 1;
+        if (id === "percussion" || id === "rhythm") {
+          wfScale = 0.55 + wf.low * 0.25 + wf.mid * 0.2 + wf.high * 0.35 + wf.spread * 0.25;
+        } else if (id === "bass") {
+          wfScale = 0.48 + wf.low * 0.7 + wf.spread * 0.18;
+        } else if (id === "strings") {
+          wfScale = 0.5 + wf.mid * 0.55 + wf.spread * 0.22;
+        } else if (id === "synth") {
+          wfScale = 0.5 + wf.mid * 0.3 + wf.high * 0.42 + wf.spread * 0.2;
+        } else if (id === "woodwinds") {
+          wfScale = 0.5 + wf.mid * 0.45 + wf.mean * 0.3;
+        } else if (id === "keyboards") {
+          wfScale = 0.48 + wf.high * 0.68 + wf.mean * 0.2;
+        }
+        const targetGain = Math.min(1.25, cfg.gain * wfScale);
+        bus.gain.gain.setTargetAtTime(targetGain, time, 0.055);
       }
     }
 
@@ -1230,11 +1543,11 @@ class ElectronicWebAudioEngine {
     const preset = this.currentMix?.channels[targetBus]?.instrument;
 
     const touchInstMap: Partial<Record<InstrumentPreset, SampleInstrumentId>> = {
-      strings: "violin",
-      brass: "trumpet",
+      bass: "bass-electric",
+      strings: "guitar-acoustic",
       synth: "organ",
       woodwinds: "piano",
-      keyboards: "piano",
+      keyboards: "violin",
       percussion: "xylophone",
       piano: "piano",
       harp: "harp",

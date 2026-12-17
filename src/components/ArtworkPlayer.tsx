@@ -29,6 +29,7 @@ import {
 import { audioEngine } from "@/lib/audioEngine";
 import { decodeMixFromParam, encodeMixToParam } from "@/lib/mixShare";
 import { AbletonConsole } from "./AbletonConsole";
+import { WaveformMonitor } from "./WaveformMonitor";
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -51,6 +52,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   // Refs for smooth animation with zero React re-renders
   const currentStepRef = useRef(0);
+  const waveformProgressRef = useRef(0);
   const activeEventRef = useRef<StepEvent | null>(null);
   const isPlayingRef = useRef(false);
   const previewChannelRef = useRef<ChannelId | null>(null);
@@ -160,6 +162,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const handleRewind = () => {
     audioEngine.stop();
     currentStepRef.current = 0;
+    waveformProgressRef.current = 0;
     activeEventRef.current = null;
     if (seekRef.current) seekRef.current.value = "0";
     if (stepTextRef.current && score) {
@@ -171,6 +174,9 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const nextStep = Number(e.target.value);
     currentStepRef.current = nextStep;
+    if (score && score.steps.length > 0) {
+      waveformProgressRef.current = (nextStep + 0.5) / score.steps.length;
+    }
     audioEngine.seekToStep(nextStep);
     if (stepTextRef.current && score) {
       stepTextRef.current.textContent = `${formatTime(
@@ -289,6 +295,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const step = currentStepRef.current;
     const total = score?.steps.length || grid.cols;
     const playX = ((step + 0.5) / total) * w;
+    waveformProgressRef.current = (step + 0.5) / total;
     if (isPlayingRef.current || step > 0) {
       ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
       ctx.lineWidth = 1.5;
@@ -450,33 +457,58 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         )}
 
         <div
-          className={`relative flex max-h-full max-w-full items-center justify-center ${
-            imageReady ? "block" : "hidden"
+          className={`flex max-h-full max-w-full flex-col items-center justify-center gap-4 lg:flex-row ${
+            imageReady ? "flex" : "hidden"
           }`}
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            ref={imgRef}
-            src={proxiedUrl}
-            alt={artwork.title}
-            crossOrigin="anonymous"
-            onLoad={handleImageLoad}
-            onError={() => {
-              if (!useFallbackThumb && artwork.thumbnailUrl && artwork.thumbnailUrl !== artwork.imageUrl) {
-                setUseFallbackThumb(true);
-              } else {
-                setImageError(true);
-              }
-            }}
-            className="max-h-[calc(100dvh-24px)] max-w-[calc(100vw-16px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] sm:max-h-[calc(100dvh-48px)] sm:max-w-[calc(100vw-48px)]"
-          />
-          <canvas
-            ref={overlayRef}
-            width={800}
-            height={540}
-            onPointerDown={handleCanvasInteract}
-            className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
-          />
+          <div className="relative flex max-h-full max-w-full items-center justify-center">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              ref={imgRef}
+              src={proxiedUrl}
+              alt={artwork.title}
+              crossOrigin="anonymous"
+              onLoad={handleImageLoad}
+              onError={() => {
+                if (!useFallbackThumb && artwork.thumbnailUrl && artwork.thumbnailUrl !== artwork.imageUrl) {
+                  setUseFallbackThumb(true);
+                } else {
+                  setImageError(true);
+                }
+              }}
+              className="max-h-[calc(100dvh-230px)] max-w-[calc(100vw-24px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] lg:max-h-[calc(100dvh-110px)] lg:max-w-[calc(100vw-460px)]"
+            />
+            <canvas
+              ref={overlayRef}
+              width={800}
+              height={540}
+              onPointerDown={handleCanvasInteract}
+              className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
+            />
+          </div>
+
+          {grid && (
+            <aside className="flex w-full max-w-md flex-col rounded-xl border border-white/10 bg-[#0b0b0f]/90 p-3 shadow-2xl backdrop-blur-md lg:w-[340px] xl:w-[380px]">
+              <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                <span className="font-mono uppercase tracking-wider text-zinc-300">
+                  Waveform Luma (IRE)
+                </span>
+                <span className="font-mono text-[10px] text-zinc-500">
+                  0–100%
+                </span>
+              </div>
+              <div className="h-[130px] w-full lg:h-[220px]">
+                <WaveformMonitor
+                  source={grid}
+                  mode="luma-color"
+                  progressRef={waveformProgressRef}
+                  isPlaying={isPlaying}
+                  p25Lightness={grid.p25Lightness}
+                  p75Lightness={grid.p75Lightness}
+                />
+              </div>
+            </aside>
+          )}
         </div>
       </main>
 

@@ -9,6 +9,8 @@ import {
   MixState,
   MusicalScale,
 } from "@/types/artwork";
+import { classifyPixelPigment } from "./pigmentClassifier";
+import { computeWaveformColumnStats } from "./waveformMonitor";
 
 export const LEGACY_CHANNEL_ORDER: LegacyChannelId[] = [
   "melody",
@@ -19,6 +21,7 @@ export const LEGACY_CHANNEL_ORDER: LegacyChannelId[] = [
 
 export const ORCHESTRAL_CHANNEL_ORDER: ChromaticChannelId[] = [
   "percussion",
+  "bass",
   "strings",
   "synth",
   "woodwinds",
@@ -145,7 +148,7 @@ export interface DrumParts {
 
 export interface OrchestraStepEvent {
   channel: ChromaticChannelId;
-  kind: "strings" | "synth" | "woodwinds" | "keyboards" | "percussion";
+  kind: "strings" | "synth" | "woodwinds" | "keyboards" | "bass" | "percussion";
   note?: string;
   subNote?: string;
   notes?: string[];
@@ -157,7 +160,6 @@ export interface OrchestraStepEvent {
   lightness: number;
   saturation: number;
   pitchedPerc?: boolean;
-  useBrassAccent?: boolean;
   synthStyle?: "pad" | "lead" | "pluck";
   drumParts?: DrumParts;
   stab?: boolean;
@@ -167,6 +169,13 @@ export interface StepEvent {
   step: number;
   colNorm: number;
   colAutoLpf?: number;
+  colWaveformBands?: {
+    low: number;
+    mid: number;
+    high: number;
+    spread: number;
+    mean: number;
+  };
   melody?: {
     note: string;
     velocity: number;
@@ -417,13 +426,13 @@ export function createDefaultMixState(
           lightMax: 75,
         },
       },
-      // 5 Orchestra Family Lines (38 instruments across 360° + Achromatic Percussions)
+      // 6 Orchestra Family Lines (Achromatic Percussions + Electric Bass Shadows + 4 Chromatic Families)
       percussion: {
         id: "percussion",
         label: "Percussioni",
         subtitle: "Bianchi / Grigi / Neri (Batteria + Mallet)",
         color: "#f8fafc",
-        gain: gainFromCoverage("percussion", 0.92),
+        gain: Math.min(0.65, Number((gainFromCoverage("percussion", 0.68) * 0.68).toFixed(2))),
         pan: 0,
         mute: false,
         solo: false,
@@ -438,10 +447,30 @@ export function createDefaultMixState(
           lightMax: 100,
         },
       },
+      bass: {
+        id: "bass",
+        label: "Basso Elettrico",
+        subtitle: "Ombre & Colori scuri (L ≤ 34%)",
+        color: "#60a5fa",
+        gain: gainFromCoverage("bass", 0.84),
+        pan: 0,
+        mute: false,
+        solo: false,
+        filterFreq: 2400,
+        instrument: "bass",
+        hsl: {
+          hueMin: 0,
+          hueMax: 360,
+          satMin: 8,
+          satMax: 100,
+          lightMin: 0,
+          lightMax: 34,
+        },
+      },
       strings: {
         id: "strings",
-        label: "Archi",
-        subtitle: "Verdi / Smeraldo (Violini, Celli, Arpa, Corde)",
+        label: "Chitarre",
+        subtitle: "Verdi / Smeraldo (Chitarra elettrica & acustica)",
         color: "#4ade80",
         gain: gainFromCoverage("strings", 0.74),
         pan: 0.16,
@@ -461,7 +490,7 @@ export function createDefaultMixState(
       synth: {
         id: "synth",
         label: "Sintetizzatori",
-        subtitle: "Rossi / Arancioni (Synth) · Ottoni su Viola/Magenta",
+        subtitle: "Rossi / Arancioni / Magenta (Pad, Lead, Pluck)",
         color: "#f87171",
         gain: gainFromCoverage("synth", 0.72),
         pan: -0.2,
@@ -480,8 +509,8 @@ export function createDefaultMixState(
       },
       woodwinds: {
         id: "woodwinds",
-        label: "Piano & Chitarre",
-        subtitle: "Ciani / Blu / Viola (Piano el., Chitarre, Organo, Clavicembalo)",
+        label: "Piano & Organo",
+        subtitle: "Ciani / Azzurri / Blu (Piano elettrico & Organo)",
         color: "#38bdf8",
         gain: gainFromCoverage("woodwinds", 0.72),
         pan: -0.12,
@@ -500,8 +529,8 @@ export function createDefaultMixState(
       },
       keyboards: {
         id: "keyboards",
-        label: "Tastiere & Ance",
-        subtitle: "Gialli / Ori (Clavicembalo, Celesta, Organo, Armonica)",
+        label: "Violini",
+        subtitle: "Gialli / Ori / Ocre (Violino)",
         color: "#facc15",
         gain: gainFromCoverage("keyboards", 0.72),
         pan: 0.18,
@@ -522,13 +551,34 @@ export function createDefaultMixState(
   };
 }
 
+const DEFAULT_HSL_RANGES: Record<ChromaticChannelId, HslRange> = {
+  percussion: { hueMin: 0, hueMax: 360, satMin: 0, satMax: 12, lightMin: 0, lightMax: 100 },
+  bass: { hueMin: 0, hueMax: 360, satMin: 8, satMax: 100, lightMin: 0, lightMax: 34 },
+  strings: { hueMin: 105, hueMax: 172, satMin: 8, satMax: 100, lightMin: 10, lightMax: 92 },
+  synth: { hueMin: 320, hueMax: 45, satMin: 8, satMax: 100, lightMin: 10, lightMax: 92 },
+  woodwinds: { hueMin: 172, hueMax: 320, satMin: 6, satMax: 100, lightMin: 10, lightMax: 94 },
+  keyboards: { hueMin: 45, hueMax: 105, satMin: 8, satMax: 100, lightMin: 12, lightMax: 95 },
+};
+
+function hasCustomHsl(id: ChromaticChannelId, range: HslRange): boolean {
+  const def = DEFAULT_HSL_RANGES[id];
+  return (
+    range.hueMin !== def.hueMin ||
+    range.hueMax !== def.hueMax ||
+    range.satMin !== def.satMin ||
+    range.satMax !== def.satMax ||
+    range.lightMin !== def.lightMin ||
+    range.lightMax !== def.lightMax
+  );
+}
+
 export function resolveChannelForPixel(px: HslPixel, mix: MixState): ChannelId {
   for (const id of ORCHESTRAL_CHANNEL_ORDER) {
-    if (id !== "percussion" && matchesHsl(px, mix.channels[id].hsl)) {
+    if (hasCustomHsl(id, mix.channels[id].hsl) && matchesHsl(px, mix.channels[id].hsl)) {
       return id;
     }
   }
-  return "percussion";
+  return classifyPixelPigment(px.r, px.g, px.b).channel;
 }
 
 export function matchesHsl(px: HslPixel, range: HslRange): boolean {
@@ -614,28 +664,41 @@ export function extractImageGrid(img: HTMLImageElement): PixelGrid {
   const avgLightness = totalL / (cols * rows);
   const avgContrast = totalContrastAcc / (cols * rows);
 
-  // Aggregate global 7-band chromatic profile + neutrals
-  const defaultCh = createDefaultMixState(120, "spatial-staff").channels;
+  // Aggregate perceptual OKLab pigment profile across all 5 orchestral families
   const chromaticProfile = {} as Record<ChromaticChannelId, ChromaticBandSummary>;
-  for (const chId of ORCHESTRAL_CHANNEL_ORDER) {
-    const range = defaultCh[chId].hsl;
-    let cnt = 0;
-    let satAcc = 0;
-    let peakSat = 0;
-    let lAcc = 0;
-    for (const px of pixels) {
-      if (matchesHsl(px, range)) {
-        cnt++;
-        satAcc += px.s;
-        if (px.s > peakSat) peakSat = px.s;
-        lAcc += px.l;
-      }
+  const bandAcc: Record<
+    ChromaticChannelId,
+    { weight: number; satAcc: number; peakSat: number; lAcc: number }
+  > = {
+    percussion: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+    bass: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+    strings: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+    synth: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+    woodwinds: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+    keyboards: { weight: 0, satAcc: 0, peakSat: 0, lAcc: 0 },
+  };
+  for (const px of pixels) {
+    const cls = classifyPixelPigment(px.r, px.g, px.b);
+    const prim = bandAcc[cls.channel];
+    prim.weight += 1;
+    prim.satAcc += px.s;
+    if (px.s > prim.peakSat) prim.peakSat = px.s;
+    prim.lAcc += px.l;
+
+    if (cls.secondaryChannel && cls.secondaryWeight > 0) {
+      const sec = bandAcc[cls.secondaryChannel];
+      sec.weight += cls.secondaryWeight;
+      sec.satAcc += px.s * cls.secondaryWeight;
+      sec.lAcc += px.l * cls.secondaryWeight;
     }
+  }
+  for (const chId of ORCHESTRAL_CHANNEL_ORDER) {
+    const acc = bandAcc[chId];
     chromaticProfile[chId] = {
-      coverage: cnt / pixels.length,
-      avgSaturation: cnt > 0 ? satAcc / cnt : 0,
-      peakSaturation: peakSat,
-      avgLightness: cnt > 0 ? lAcc / cnt : 50,
+      coverage: acc.weight / Math.max(1, pixels.length),
+      avgSaturation: acc.weight > 0 ? acc.satAcc / acc.weight : 0,
+      peakSaturation: acc.peakSat,
+      avgLightness: acc.weight > 0 ? acc.lAcc / acc.weight : 50,
     };
   }
 
@@ -732,8 +795,7 @@ export function extractImageGrid(img: HTMLImageElement): PixelGrid {
     rows,
     totalBars,
     dominantSemitone,
-    suggestedScale,
-    defaultCh
+    suggestedScale
   );
   const parametricConfig = buildParametricConfig(
     pixels,
@@ -967,8 +1029,7 @@ function buildGlobalHarmonicBlueprint(
   rows: number,
   totalBars: number,
   dominantSemitone: number,
-  suggestedScale: Exclude<MusicalScale, "auto">,
-  defaultCh: Record<ChannelId, ChannelConfig>
+  suggestedScale: Exclude<MusicalScale, "auto">
 ): GlobalOrchestralBlueprint {
   const barRoots: number[] = [];
   const motifSemis: number[][] = [];
@@ -1015,16 +1076,15 @@ function buildGlobalHarmonicBlueprint(
           subYAcc[q] += yNorm * px.s;
           subWAcc[q] += px.s;
         }
-        for (const id of trackedIds) {
-          if (matchesHsl(px, defaultCh[id].hsl)) {
-            const st = acc[id];
-            st.count++;
-            st.yAcc += yNorm;
-            if (yNorm < st.minY) st.minY = yNorm;
-            if (yNorm > st.maxY) st.maxY = yNorm;
-            st.satAcc += px.s;
-            st.lAcc += px.l;
-          }
+        const cls = classifyPixelPigment(px.r, px.g, px.b);
+        if (cls.channel !== "percussion" && cls.channel !== "bass") {
+          const st = acc[cls.channel];
+          st.count++;
+          st.yAcc += yNorm;
+          if (yNorm < st.minY) st.minY = yNorm;
+          if (yNorm > st.maxY) st.maxY = yNorm;
+          st.satAcc += px.s;
+          st.lAcc += px.l;
         }
       }
     }
@@ -1109,11 +1169,12 @@ function buildDrumSignature(
       if (px.l <= 34) quarterDark[q]++;
       if (px.l >= 66) quarterBright[q]++;
 
-      if (px.l <= 24 && px.s <= 14) {
+      const cls = classifyPixelPigment(px.r, px.g, px.b);
+      if (cls.achromaticRole === "black") {
         blackCount++;
-      } else if (px.l >= 72 && px.s <= 18) {
+      } else if (cls.achromaticRole === "white") {
         whiteCount++;
-      } else if (px.s <= 12) {
+      } else if (cls.achromaticRole === "gray") {
         grayCount++;
       }
     }
@@ -2021,6 +2082,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
     cycleProfiles.reduce((acc, p) => acc + p.energy, 0) / Math.max(1, cycleProfiles.length);
   const totalSteps = totalBars * stepsPerBar;
   const stepDurationSec = 60 / mix.bpm / 4;
+  const waveformCols = computeWaveformColumnStats(grid.pixels, grid.cols, grid.rows);
   const steps: StepEvent[] = [];
 
   const degreeToSemi = (degOffset: number): number => {
@@ -2065,19 +2127,27 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       motifMap.set(Math.min(stepsPerBar - 1, Math.max(0, m.step)), m.degreeOffset);
     }
 
-    // Local bar Black / Gray / White ratios (true achromatic pixels only)
+    // Local bar Black / Gray / White ratios (perceptual OKLab achromatic pixels only)
     let barWhite = 0;
     let barBlack = 0;
     let barGray = 0;
     let barCells = 0;
+    const useCustomPerc = hasCustomHsl("percussion", mix.channels.percussion.hsl);
     for (let x = xStart; x < xEnd; x++) {
       for (let y = 0; y < grid.rows; y++) {
         const px = grid.pixels[y * grid.cols + x];
         barCells++;
-        if (matchesHsl(px, mix.channels.percussion.hsl)) {
-          if (px.l >= 72) barWhite++;
-          else if (px.l <= 24) barBlack++;
-          else barGray++;
+        if (useCustomPerc) {
+          if (matchesHsl(px, mix.channels.percussion.hsl)) {
+            if (px.l >= 72) barWhite++;
+            else if (px.l <= 24) barBlack++;
+            else barGray++;
+          }
+        } else {
+          const cls = classifyPixelPigment(px.r, px.g, px.b);
+          if (cls.achromaticRole === "white") barWhite++;
+          else if (cls.achromaticRole === "black") barBlack++;
+          else if (cls.achromaticRole === "gray") barGray++;
         }
       }
     }
@@ -2101,11 +2171,20 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const orchestra: OrchestraStepEvent[] = [];
 
       const colX = Math.min(grid.cols - 1, xStart + Math.floor((s / stepsPerBar) * sliceWidth));
+      const wf = waveformCols[colX] ?? {
+        meanIre: 0.5,
+        lowIreEnergy: 0.2,
+        midIreEnergy: 0.5,
+        highIreEnergy: 0.2,
+        ireSpread: 0.4,
+        transient: 0,
+      };
       const bandSamples: Record<
         ChromaticChannelId,
         Array<{ px: HslPixel; yNorm: number; color: string; contrast: number }>
       > = {
         percussion: [],
+        bass: [],
         strings: [],
         synth: [],
         woodwinds: [],
@@ -2122,9 +2201,24 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         prevL = px.l;
         colLAcc += px.l;
 
+        const cls = classifyPixelPigment(px.r, px.g, px.b);
+        let matchedCustom = false;
         for (const id of ORCHESTRAL_CHANNEL_ORDER) {
-          if (matchesHsl(px, mix.channels[id].hsl)) {
+          if (hasCustomHsl(id, mix.channels[id].hsl) && matchesHsl(px, mix.channels[id].hsl)) {
             bandSamples[id].push({ px, yNorm, color, contrast });
+            matchedCustom = true;
+          }
+        }
+        if (!matchedCustom) {
+          if (!hasCustomHsl(cls.channel, mix.channels[cls.channel].hsl)) {
+            bandSamples[cls.channel].push({ px, yNorm, color, contrast });
+          }
+          if (
+            cls.secondaryChannel &&
+            cls.secondaryWeight >= 0.18 &&
+            !hasCustomHsl(cls.secondaryChannel, mix.channels[cls.secondaryChannel].hsl)
+          ) {
+            bandSamples[cls.secondaryChannel].push({ px, yNorm, color, contrast });
           }
         }
       }
@@ -2194,64 +2288,79 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const isLaunchFillStep = isTurnaround && !isDropOutWindow && s >= stepsPerBar - 4;
       const isOutroDrop = isFinalBar && s > halfBar;
 
-      // 1. PERCUSSION — 16-piece Drum Kit + Pitched Percussion driven by global & local Black/Gray/White %
+      // 1. PERCUSSION — OKLab chooses sound type (black/gray/white); Waveform IRE bands decide WHERE, WHEN, and HOW MUCH
       const percPool = bandSamples.percussion;
       const percSample = pickRepresentative(percPool);
-      const hasEnoughDrumMass = barDrumTotal >= 0.05 && percPool.length > 0;
-      const unleashDrums = barWhiteR + barGrayR >= 0.16;
+      const hasWaveformTransient = wf.transient >= 0.14;
+      const wfDrumEnergy = Math.min(
+        1,
+        wf.lowIreEnergy * 0.45 +
+          wf.midIreEnergy * 0.25 +
+          wf.highIreEnergy * 0.5 +
+          wf.ireSpread * 0.35 +
+          wf.transient * 0.45
+      );
+      const hasEnoughDrumMass = (barDrumTotal >= 0.05 || hasWaveformTransient) && percPool.length > 0;
+      const unleashDrums = barWhiteR + barGrayR >= 0.16 || wf.highIreEnergy >= 0.32 || wf.ireSpread >= 0.62;
       if (hasEnoughDrumMass && (arr.drumsMode !== "off" || unleashDrums) && !isDropOutWindow && !isOutroDrop) {
         const effectiveMode = unleashDrums ? "full" : arr.drumsMode;
         const isLight = effectiveMode === "light";
         const isHalftime = effectiveMode === "halftime";
 
-        // Cassa (Black), Snare/Rimshot/SideStick/Toms (Gray), Kick/Hats/Cymbals/Tambourine (White)
+        // Cassa (Black + Waveform 0..25 IRE), Snare/Toms (Gray + Waveform 25..70 IRE), Kick/Hats/Cymbals (White + Waveform 70..100 IRE)
         const cassa =
-          effBlack >= 0.04 &&
+          (effBlack >= 0.04 || wf.lowIreEnergy >= 0.24) &&
           (isLight || isHalftime
-            ? s === 0 || (effBlack > 0.15 && s === halfBar)
-            : s === 0 || s === halfBar || drumSig.cassaSteps.has(s));
+            ? s === 0 || ((effBlack > 0.15 || wf.lowIreEnergy > 0.36) && s === halfBar)
+            : s === 0 || s === halfBar || drumSig.cassaSteps.has(s) || (hasWaveformTransient && isOnBeat));
 
         const kick =
-          effWhite >= 0.04 &&
+          (effWhite >= 0.04 || wf.highIreEnergy >= 0.22) &&
           !isLight &&
           (drumSig.kickSteps.has(s) || (unleashDrums && s % beatStep === 2));
 
         const isBackbeat = s === beatStep || s === beatStep * 3;
         const snare =
-          effGray >= 0.04 &&
+          (effGray >= 0.04 || wf.midIreEnergy >= 0.26) &&
           (isLight || isHalftime
             ? s === halfBar
             : isBackbeat || drumSig.snareSteps.has(s) || (isLaunchFillStep && s === stepsPerBar - 2));
 
-        const rimshot = effGray >= 0.12 && !isLight && isOffBeat && stepEnergy > cfg.rhythmThreshold;
+        const rimshot =
+          effGray >= 0.1 &&
+          !isLight &&
+          ((isOffBeat && wf.ireSpread > 0.45) || (hasWaveformTransient && isOffBeat));
         const sideStick = effGray >= 0.05 && isLight && isBackbeat;
 
         const tomHigh = effGray >= 0.06 && isLaunchFillStep && s === stepsPerBar - 4;
         const tomMid = effGray >= 0.06 && isLaunchFillStep && s === stepsPerBar - 3;
-        const tomFloor = effBlack >= 0.08 && isLaunchFillStep && s === stepsPerBar - 1;
+        const tomFloor = (effBlack >= 0.08 || wf.lowIreEnergy >= 0.32) && isLaunchFillStep && s === stepsPerBar - 1;
 
         const hat =
-          effWhite >= 0.03 &&
+          (effWhite >= 0.03 || wf.highIreEnergy >= 0.16) &&
           !isLaunchFillStep &&
-          (drumSig.hatSteps.has(s) || (s % 2 === 0 && isActiveGridStep));
-        const openHat = effWhite >= 0.16 && !isLight && s === stepsPerBar - 2;
+          (drumSig.hatSteps.has(s) || (s % 2 === 0 && (isActiveGridStep || wf.highIreEnergy >= 0.25)));
+        const openHat =
+          (effWhite >= 0.14 || wf.highIreEnergy >= 0.36) &&
+          !isLight &&
+          (s === stepsPerBar - 2 || (hasWaveformTransient && s % beatStep === 2));
         const pedalHat = effWhite >= 0.08 && isLight && (s === beatStep || s === beatStep * 3);
 
-        const crash = effWhite >= 0.1 && b4 === 0 && s === 0 && !isLight;
+        const crash = (effWhite >= 0.1 || wf.highIreEnergy >= 0.3) && ((b4 === 0 && s === 0) || wf.transient >= 0.26) && !isLight;
         const ride = effWhite >= 0.12 && isHalftime && s % beatStep === 0;
         const rideBell = effWhite >= 0.22 && !isLight && s === halfBar && isHighContrastSlice;
-        const splash = effWhite >= 0.18 && isTurnaround && s === 0;
-        const cowbell = effGray >= 0.18 && !isLight && s === halfBar + 2 && stepEnergy > cfg.rhythmThreshold;
+        const splash = (effWhite >= 0.18 || wf.highIreEnergy >= 0.42) && isTurnaround && s === 0;
+        const cowbell = effGray >= 0.18 && !isLight && s === halfBar + 2 && wf.ireSpread > 0.48;
         const tambourine =
-          effWhite >= 0.06 &&
+          (effWhite >= 0.06 || wf.highIreEnergy >= 0.26) &&
           effectiveMode === "full" &&
           s % 2 === 1 &&
-          stepEnergy >= cfg.rhythmThreshold;
+          (stepEnergy >= cfg.rhythmThreshold || wf.ireSpread > 0.5);
 
         const drumParts: DrumParts = {
           cassa,
           kick,
-          kickAccent: isStrongBeat,
+          kickAccent: isStrongBeat || hasWaveformTransient,
           snare,
           rimshot,
           sideStick,
@@ -2271,8 +2380,8 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
 
         const hasDrumHit = Object.values(drumParts).some(Boolean);
         if (hasDrumHit) {
-          const localEnergy = Math.min(1, barDrumTotal * 1.8);
-          const vel = Math.min(1, (0.58 + localEnergy * 0.4) * velAccent);
+          const localEnergy = Math.min(1, Math.max(barDrumTotal * 1.4, wfDrumEnergy));
+          const vel = Math.min(1, (0.46 + localEnergy * 0.52) * velAccent);
           orchestra.push({
             channel: "percussion",
             kind: "percussion",
@@ -2318,16 +2427,72 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         });
       }
 
+      // 1b. BASSO ELETTRICO — Ombre & Colori scuri (sparse / active / walking)
+      const minChromaticCov = cfg.avgSaturation < 16 ? 0.05 : 0.02;
+      const bassPool = bandSamples.bass;
+      const bassSample = pickRepresentative(bassPool);
+      const bassCov = bassPool.length / grid.rows;
+      const bassTrigger =
+        !isDropOutWindow &&
+        !isOutroDrop &&
+        bassCov >= minChromaticCov &&
+        bassSample &&
+        (arr.bassMode === "sparse"
+          ? s === 0
+          : arr.bassMode === "walking"
+          ? isOnBeat || (isLaunchFillStep && s % 2 === 0)
+          : s === 0 ||
+            (isActiveGridStep && (drumSig.cassaSteps.has(s) || isStrongBeat)) ||
+            (isLaunchFillStep && s === stepsPerBar - 4));
+      if (bassTrigger && bassSample) {
+        const walkSemis = [barRoot, thirdSemi, fifthSemi, motifSemi];
+        const bassSemi =
+          arr.bassMode === "walking"
+            ? walkSemis[Math.floor(s / beatStep) % walkSemis.length]
+            : isStrongBeat
+            ? barRoot
+            : motifSemi;
+        const bassMidi = Math.min(48, Math.max(28, 36 + bassSemi));
+        const bassDur =
+          arr.bassMode === "sparse"
+            ? stepDurationSec * stepsPerBar * 0.92
+            : stepDurationSec * beatStep * 1.08;
+        const vel = Math.min(
+          0.95,
+          (0.36 + wf.lowIreEnergy * 0.55 + wf.ireSpread * 0.2 + bassCov * 0.15) * velAccent
+        );
+        orchestra.push({
+          channel: "bass",
+          kind: "bass",
+          note: midiToNote(bassMidi),
+          velocity: vel,
+          durationSec: bassDur,
+          cutoff: Math.min(2400, Math.max(260, Math.round(colAutoLpf * 0.45))),
+          resonance: 2.0,
+          panOffset: 0,
+          lightness: bassSample.px.l,
+          saturation: bassSample.px.s,
+        });
+        activePoints.push({
+          channel: "bass",
+          label: mix.channels.bass.label,
+          yNorm: bassSample.yNorm,
+          color: mix.channels.bass.color,
+          intensity: vel,
+        });
+      }
+
       // Melodic Relay (Call & Response) across the 4 chromatic orchestra families
       const activeLeadNow = b4 === 2 ? arr.leadResponder : arr.leadProtagonist;
 
       // 2. STRINGS (Archi: Violin, Viola, Cello, Contrabass, Harp, Mandolin, Banjo, Electric Guitar)
+      // 2. STRINGS (Archi / Chitarre)
       const strSample = pickRepresentative(bandSamples.strings);
       const strProfile = grid.blueprint.sections.strings[b];
       const strCov = Math.max(bandSamples.strings.length / grid.rows, strProfile?.coverage ?? 0);
       const strIsLead = activeLeadNow === "strings";
       const strTrigger =
-        strCov > 0.02 &&
+        strCov > minChromaticCov &&
         strSample &&
         (strIsLead
           ? s === 0 || (motifMap.has(s) && isActiveGridStep) || (isStrongBeat && isActiveGridStep)
@@ -2342,7 +2507,13 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           : undefined;
         const durSteps = isStrongBeat ? halfBar * 1.45 : beatStep * 1.65;
         const vel =
-          Math.min(0.86, (strIsLead ? 0.46 : 0.36) + (strSample.px.s / 100) * 0.32) * velAccent;
+          Math.min(
+            0.9,
+            (strIsLead ? 0.34 : 0.26) +
+              wf.midIreEnergy * 0.42 +
+              wf.ireSpread * 0.18 +
+              (strSample.px.s / 100) * 0.14
+          ) * velAccent;
         orchestra.push({
           channel: "strings",
           kind: "strings",
@@ -2373,7 +2544,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const synthTrigger =
         arr.allowChords &&
         !isOutroDrop &&
-        synthCov > 0.02 &&
+        synthCov > minChromaticCov &&
         synthSample &&
         (synthIsLead
           ? s === 0 || (motifMap.has(s) && isActiveGridStep) || (isOffBeat && isActiveGridStep)
@@ -2390,11 +2561,17 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
               midiToNote(regBase + 12 + fifthSemi),
             ]
           : undefined;
-        const isVioletMagenta = synthSample.px.h >= 305 && synthSample.px.h <= 345;
         const synthStyle: "pad" | "lead" | "pluck" =
           synthSample.px.l > 62 ? "pluck" : synthSample.px.s > 58 && !isChord ? "lead" : "pad";
         const vel =
-          Math.min(0.84, (synthIsLead ? 0.44 : 0.34) + (synthSample.px.s / 100) * 0.34) * velAccent;
+          Math.min(
+            0.9,
+            (synthIsLead ? 0.34 : 0.26) +
+              wf.midIreEnergy * 0.28 +
+              wf.highIreEnergy * 0.28 +
+              wf.transient * 0.2 +
+              (synthSample.px.s / 100) * 0.12
+          ) * velAccent;
         orchestra.push({
           channel: "synth",
           kind: "synth",
@@ -2407,7 +2584,6 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           panOffset: (synthSample.yNorm - 0.5) * 0.45,
           lightness: synthSample.px.l,
           saturation: synthSample.px.s,
-          useBrassAccent: isVioletMagenta,
           synthStyle,
         });
         activePoints.push({
@@ -2426,7 +2602,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const windIsLead = activeLeadNow === "woodwinds";
       const windTrigger =
         !isOutroDrop &&
-        windCov > 0.02 &&
+        windCov > minChromaticCov &&
         windSample &&
         (windIsLead
           ? s === 0 || (motifMap.has(s) && isActiveGridStep) || ((s === halfBar || drumSig.snareSteps.has(s)) && isActiveGridStep)
@@ -2440,9 +2616,14 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         const notes = isDyad
           ? [midiToNote(melodyMidi), midiToNote(Math.min(86, octBase + fifthSemi))]
           : undefined;
-        const isVioletMagenta = windSample.px.h >= 285 && windSample.px.h <= 320;
         const vel =
-          Math.min(0.84, (windIsLead ? 0.44 : 0.32) + (windSample.px.s / 100) * 0.34) * velAccent;
+          Math.min(
+            0.88,
+            (windIsLead ? 0.34 : 0.24) +
+              wf.midIreEnergy * 0.36 +
+              wf.meanIre * 0.24 +
+              (windSample.px.s / 100) * 0.14
+          ) * velAccent;
         orchestra.push({
           channel: "woodwinds",
           kind: "woodwinds",
@@ -2455,7 +2636,6 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
           panOffset: (windSample.yNorm - 0.5) * 0.45,
           lightness: windSample.px.l,
           saturation: windSample.px.s,
-          useBrassAccent: isVioletMagenta,
         });
         activePoints.push({
           channel: "woodwinds",
@@ -2473,7 +2653,7 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const keyIsLead = activeLeadNow === "keyboards";
       const keyTrigger =
         !isOutroDrop &&
-        keyCov > 0.02 &&
+        keyCov > minChromaticCov &&
         keySample &&
         (keyIsLead
           ? s === 0 || (motifMap.has(s) && isActiveGridStep) || (isOnBeat && stepEnergy >= cfg.rhythmThreshold) || isLaunchFillStep
@@ -2495,7 +2675,13 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
             ]
           : undefined;
         const vel =
-          Math.min(0.86, (keyIsLead ? 0.46 : 0.34) + (keySample.px.s / 100) * 0.36) * velAccent;
+          Math.min(
+            0.9,
+            (keyIsLead ? 0.34 : 0.24) +
+              wf.highIreEnergy * 0.48 +
+              wf.meanIre * 0.2 +
+              (keySample.px.s / 100) * 0.14
+          ) * velAccent;
         orchestra.push({
           channel: "keyboards",
           kind: "keyboards",
@@ -2518,7 +2704,20 @@ function compileOrchestralScore(grid: PixelGrid, mix: MixState): CompiledScore {
         });
       }
 
-      steps.push({ step: globalStep, colNorm, colAutoLpf, orchestra, activePoints });
+      steps.push({
+        step: globalStep,
+        colNorm,
+        colAutoLpf,
+        colWaveformBands: {
+          low: wf.lowIreEnergy,
+          mid: wf.midIreEnergy,
+          high: wf.highIreEnergy,
+          spread: wf.ireSpread,
+          mean: wf.meanIre,
+        },
+        orchestra,
+        activePoints,
+      });
     }
   }
 

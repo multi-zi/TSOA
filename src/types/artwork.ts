@@ -29,6 +29,7 @@ export type ChromaticChannelId =
   | "synth"
   | "woodwinds"
   | "keyboards"
+  | "bass"
   | "percussion";
 
 export type ChannelId = LegacyChannelId | ChromaticChannelId;
