@@ -359,8 +359,8 @@ export function extractImageGrid(
   const natH = img.naturalHeight || img.height || 600;
   const aspectRatio = Math.min(2.4, Math.max(0.45, natW / natH));
 
-  const rows = 96;
-  const cols = Math.min(288, Math.max(96, Math.round(144 * aspectRatio)));
+  const rows = 128;
+  const cols = Math.min(768, Math.max(384, Math.round(512 * aspectRatio)));
 
   const canvas = document.createElement("canvas");
   canvas.width = cols;
@@ -376,7 +376,6 @@ export function extractImageGrid(
   let totalL = 0;
   let totalS = 0;
   let totalContrastAcc = 0;
-  let blackCount = 0;
   let warmWeight = 0;
   let coolWeight = 0;
 
@@ -398,7 +397,6 @@ export function extractImageGrid(
     lightnessList[i] = l;
     totalL += l;
     totalS += s;
-    if (l <= 24) blackCount++;
 
     if (s > 16 && l > 10 && l < 92) {
       hueBuckets[hueToSemitone(h).semitone] += s;
@@ -453,7 +451,6 @@ export function extractImageGrid(
   const avgContrast = totalContrastAcc / (cols * rows);
   const edgeDensity = Math.min(1, avgContrast / 26);
   const normSat = Math.min(1, Math.max(0, (avgSaturation - 12) / 48));
-  const blackRatio = blackCount / (cols * rows);
   const rawWarmth =
     warmWeight + coolWeight > 0 ? warmWeight / (warmWeight + coolWeight) : 0.5;
   const warmthBias = hansContext?.warmthBias ?? 0; // -1.5 .. +1.5
@@ -684,11 +681,11 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
   const scaleIntervals = SCALES[activeScale];
   const chapters = detectVisualChapters(grid, root, activeScale);
 
-  // Smooth Ableton-style automation curves derived from the painting's Waveform!
-  const smoothHigh = smoothCurve(grid.waveformCols.map((w) => w.highIreEnergy), 5);
-  const smoothLow = smoothCurve(grid.waveformCols.map((w) => w.lowIreEnergy), 5);
-  const smoothMid = smoothCurve(grid.waveformCols.map((w) => w.midIreEnergy), 5);
-  const smoothSpread = smoothCurve(grid.waveformCols.map((w) => w.ireSpread), 5);
+  // Smooth Ableton-style automation curves derived from the painting's Waveform (tighter radius for 384-768 cols)
+  const smoothHigh = smoothCurve(grid.waveformCols.map((w) => w.highIreEnergy), 2);
+  const smoothLow = smoothCurve(grid.waveformCols.map((w) => w.lowIreEnergy), 2);
+  const smoothMid = smoothCurve(grid.waveformCols.map((w) => w.midIreEnergy), 2);
+  const smoothSpread = smoothCurve(grid.waveformCols.map((w) => w.ireSpread), 2);
 
   // Per-column Macro-Color presence curves (Red/Warm, Yellow/Gold, Green, Blue/Cyan/Violet)
   const rawRed = new Array<number>(grid.cols).fill(0);
@@ -758,10 +755,10 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
     colColorY[x] = { redY, yellowY, greenY, blueY };
   }
 
-  const smoothRed = smoothCurve(rawRed, 4);
-  const smoothYellow = smoothCurve(rawYellow, 4);
-  const smoothGreen = smoothCurve(rawGreen, 4);
-  const smoothBlue = smoothCurve(rawBlue, 4);
+  const smoothRed = smoothCurve(rawRed, 2);
+  const smoothYellow = smoothCurve(rawYellow, 2);
+  const smoothGreen = smoothCurve(rawGreen, 2);
+  const smoothBlue = smoothCurve(rawBlue, 2);
 
   const stepsPerBar = 16;
   const totalSteps = grid.totalBars * stepsPerBar;
@@ -984,8 +981,12 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       // 3. MACRO-COLOR ELECTRONIC SYNTHS (Blue -> Dub Chords, Green -> Juno Rolling Arp, Yellow -> FM Bell Sparkles, Red -> Acid Lead)
       if (!isDropOut) {
         // 3a. BLUES / CYANS / VIOLETS -> Lush Dub Techno Chord Stabs into Ping-Pong Tape Delay
-        const wantDub = cBlue >= 0.08 || (localDrive < 0.38 && cGreen < 0.1 && cYellow < 0.1);
-        if (wantDub && (s === 3 || (s === 10 && (cBlue >= 0.16 || b % 2 === 1)))) {
+        const wantDub = cBlue >= 0.07 || (localDrive < 0.38 && cGreen < 0.1 && cYellow < 0.1);
+        const dubStep =
+          s === 3 ||
+          (s === 10 && (cBlue >= 0.12 || b % 2 === 1)) ||
+          (cBlue >= 0.24 && (s === 6 || s === 14));
+        if (wantDub && dubStep) {
           const dubNotes = [
             midiToNote(60 + barRoot),
             midiToNote(60 + thirdSemi + (thirdSemi < barRoot ? 12 : 0)),
@@ -1016,12 +1017,12 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         }
 
         // 3b. GREENS -> Hypnotic Polyrhythmic Juno/Acid Arpeggio
-        const wantGreenArp = cGreen >= 0.06 || (localDrive >= 0.38 && cBlue < 0.25 && cYellow < 0.25);
+        const wantGreenArp = cGreen >= 0.05 || (localDrive >= 0.38 && cBlue < 0.25 && cYellow < 0.25);
         const greenArpHit =
           wantGreenArp &&
-          (localDrive > 0.62
-            ? s % 2 === 0 || (cGreen > 0.18 && s % 4 === 3)
-            : s % 2 === 0 && (s !== 14 || arpFilterOpen > 0.45));
+          (cGreen >= 0.22 || localDrive > 0.62
+            ? s % 2 === 0 || s % 4 === 3 || (wf.transient > 0.12 && s % 2 === 1)
+            : s % 2 === 0 || (cGreen >= 0.12 && s % 4 === 1));
         if (greenArpHit) {
           const arpIdx = (Math.floor(globalStep / 2) + chapter.arpSeed) % arpCycleLen;
           const octaveBoost = arpFilterOpen > 0.68 && s % 8 === 6 ? 12 : 0;
@@ -1055,8 +1056,13 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
 
         // 3c. YELLOWS / GOLDS / OCHRES -> Crystalline FM Bell / Shimmer Plucks (high octave sparkles!)
         const yellowHit =
-          cYellow >= 0.06 &&
-          (s === 0 || s === 6 || s === 11 || (cYellow >= 0.2 && s === 14));
+          cYellow >= 0.05 &&
+          (s === 0 ||
+            s === 4 ||
+            s === 6 ||
+            s === 11 ||
+            (cYellow >= 0.14 && (s === 2 || s === 9 || s === 14)) ||
+            (cYellow >= 0.28 && s % 2 === 1));
         if (yellowHit) {
           const bellIdx = (Math.floor(globalStep / 3) + chapter.arpSeed) % arpPalette.length;
           const bellMidi = Math.min(92, arpPalette[bellIdx] + 12);
@@ -1084,8 +1090,12 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
 
         // 3d. REDS / ORANGES / MAGENTAS -> Warm Saturated Analog Lead / Acid Stab
         const redHit =
-          cRed >= 0.08 &&
-          (s === 2 || s === 8 || (cRed >= 0.22 && s === 12));
+          cRed >= 0.07 &&
+          (s === 2 ||
+            s === 6 ||
+            s === 8 ||
+            (cRed >= 0.16 && (s === 12 || s === 14)) ||
+            (cRed >= 0.28 && s % 2 === 0));
         if (redHit) {
           const redMidi = arpPalette[(b + Math.floor(s / 4)) % 3];
           const vel = Math.min(0.86, 0.36 + cRed * 0.48 + localDrive * 0.22);
