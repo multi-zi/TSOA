@@ -1,4 +1,4 @@
-import type { PixelGrid } from "./synesthesia";
+import type { PixelGrid } from "./hans";
 
 export type WaveformMode =
   | "luma-color"

@@ -2,10 +2,13 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Search, Shuffle, X, Loader2 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Search, Shuffle, X, Loader2, Upload } from "lucide-react";
 import { ArtworkSummary } from "@/types/artwork";
 
 export function MasonryGallery() {
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [artworks, setArtworks] = useState<ArtworkSummary[]>([]);
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
@@ -143,18 +146,52 @@ export function MasonryGallery() {
 
             <button
               type="button"
-              onClick={handleClear}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#dadce0] bg-white px-3.5 py-1.5 text-xs font-medium text-[#3c4043] transition hover:bg-[#f8f9fa] disabled:opacity-50 sm:hidden cursor-pointer"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#202124] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-black sm:hidden cursor-pointer"
             >
-              <Shuffle className="h-3.5 w-3.5" />
-              Esplora
+              <Upload className="h-3.5 w-3.5" />
+              Carica
             </button>
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file || !file.type.startsWith("image/")) return;
+              const reader = new FileReader();
+              reader.onload = () => {
+                const dataUrl = typeof reader.result === "string" ? reader.result : "";
+                if (!dataUrl) return;
+                const uploaded: ArtworkSummary = {
+                  id: `upload:${Date.now()}`,
+                  source: "upload",
+                  sourceId: String(Date.now()),
+                  title: file.name.replace(/\.[^.]+$/, "") || "Opera Personale",
+                  artist: "Caricamento Locale",
+                  date: new Date().getFullYear().toString(),
+                  museum: "Collezione Personale",
+                  imageUrl: dataUrl,
+                  thumbnailUrl: dataUrl,
+                  aspectRatio: 1,
+                };
+                try {
+                  sessionStorage.setItem("tsoa_uploaded_artwork", JSON.stringify(uploaded));
+                } catch {
+                  // ignore quota errors
+                }
+                router.push("/upload");
+              };
+              reader.readAsDataURL(file);
+            }}
+          />
+
           <form
             onSubmit={handleSearch}
-            className="flex w-full items-center gap-2 sm:max-w-lg"
+            className="flex w-full items-center gap-2 sm:max-w-xl"
           >
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5f6368]" />
@@ -162,7 +199,7 @@ export function MasonryGallery() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cerca artisti, opere, correnti..."
+                placeholder="Cerca altri artisti o opere nei musei..."
                 className="w-full rounded-full bg-[#f1f3f4] py-2.5 pl-10 pr-9 text-sm text-[#202124] placeholder-[#5f6368] outline-none transition focus:bg-white focus:ring-2 focus:ring-[#1a73e8]/30 focus:shadow-sm"
               />
               {query && (
@@ -180,11 +217,20 @@ export function MasonryGallery() {
               type="button"
               onClick={handleClear}
               disabled={loading}
-              title="Carica nuove opere casuali"
+              title="Torna alla Playlist Curata"
               className="hidden items-center gap-1.5 rounded-full border border-[#dadce0] bg-white px-4 py-2.5 text-xs font-medium text-[#3c4043] transition hover:bg-[#f8f9fa] disabled:opacity-50 sm:inline-flex cursor-pointer"
             >
               <Shuffle className="h-3.5 w-3.5" />
-              Esplora a caso
+              Playlist
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Carica una tua immagine o opera"
+              className="hidden items-center gap-1.5 rounded-full bg-[#202124] px-4 py-2.5 text-xs font-medium text-white transition hover:bg-black sm:inline-flex cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Carica immagine
             </button>
           </form>
         </div>

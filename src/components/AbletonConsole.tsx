@@ -3,13 +3,13 @@
 import React, { useEffect, useState } from "react";
 import { ChevronRight, ChevronLeft, RotateCcw, Sliders, Eye } from "lucide-react";
 import {
-  ChannelConfig,
   ChannelId,
+  LayerConfig,
   MixState,
   MusicalScale,
 } from "@/types/artwork";
 import { audioEngine } from "@/lib/audioEngine";
-import { ORCHESTRAL_CHANNEL_ORDER } from "@/lib/synesthesia";
+import { LAYER_ORDER } from "@/lib/hans";
 
 interface AbletonConsoleProps {
   mix: MixState;
@@ -37,7 +37,7 @@ export function AbletonConsole({
   const gainTextRefs = React.useRef<Partial<Record<ChannelId, HTMLSpanElement | null>>>({});
   const lpfSliderRefs = React.useRef<Partial<Record<ChannelId, HTMLInputElement | null>>>({});
   const lpfTextRefs = React.useRef<Partial<Record<ChannelId, HTMLSpanElement | null>>>({});
-  const visibleChannels = ORCHESTRAL_CHANNEL_ORDER;
+  const visibleChannels = LAYER_ORDER;
 
   useEffect(() => {
     if (!open) return;
@@ -82,7 +82,7 @@ export function AbletonConsole({
 
   const updateChannel = (
     id: ChannelId,
-    patch: Partial<ChannelConfig>
+    patch: Partial<LayerConfig>
   ) => {
     onChange({
       ...mix,
@@ -98,7 +98,7 @@ export function AbletonConsole({
 
   const updateHsl = (
     id: ChannelId,
-    key: keyof ChannelConfig["hsl"],
+    key: keyof LayerConfig["hsl"],
     val: number
   ) => {
     const current = mix.channels[id].hsl;
@@ -178,13 +178,13 @@ export function AbletonConsole({
                 }
                 className="rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-white outline-none cursor-pointer"
               >
-                <option value="auto">Auto (Armonizzata)</option>
+                <option value="auto">Auto (HANS)</option>
                 <option value="major">Maggiore</option>
                 <option value="lydian">Lidia</option>
                 <option value="minor">Minore</option>
                 <option value="pentatonic">Pentatonica</option>
                 <option value="dorian">Dorica</option>
-                <option value="chromatic">Cromatica (1:1)</option>
+                <option value="phrygian">Frigia</option>
               </select>
             </label>
 
@@ -264,8 +264,8 @@ export function AbletonConsole({
           </div>
         </div>
 
-        {/* 6 Orchestra Family Channel Strips */}
-        <div className="grid grid-cols-6 gap-2.5 overflow-x-auto px-4 py-3.5">
+        {/* 5 Electronic Layers */}
+        <div className="grid grid-cols-5 gap-2.5 overflow-x-auto px-4 py-3.5">
           {visibleChannels.map((id) => {
             const ch = mix.channels[id];
             const isPreviewing = previewChannel === id;
@@ -290,7 +290,7 @@ export function AbletonConsole({
                     <p className="mt-0.5 text-[10px] text-zinc-400">
                       {ch.subtitle}
                     </p>
-                    {id === "percussion" && (
+                    {id === "drums" && (
                       <select
                         value={mix.drumMode ?? "kit"}
                         onChange={(e) =>

@@ -1,6 +1,6 @@
 import LZString from "lz-string";
-import { ChannelId, MappingMode, MixState } from "@/types/artwork";
-import { createDefaultMixState } from "./synesthesia";
+import { LayerId, MixState } from "@/types/artwork";
+import { createDefaultMixState, LAYER_ORDER } from "./hans";
 
 export function encodeMixToParam(mix: MixState): string {
   const compact = {
@@ -9,10 +9,10 @@ export function encodeMixToParam(mix: MixState): string {
     t: mix.transpose,
     r: Number(mix.reverb.toFixed(2)),
     d: Number(mix.delay.toFixed(2)),
-    mm: mix.mappingMode,
     sd: Number(mix.sidechainDepth.toFixed(2)),
+    dm: mix.drumMode,
     c: Object.fromEntries(
-      (Object.keys(mix.channels) as ChannelId[]).map((id) => {
+      LAYER_ORDER.map((id) => {
         const ch = mix.channels[id];
         return [
           id,
@@ -22,7 +22,6 @@ export function encodeMixToParam(mix: MixState): string {
             m: ch.mute ? 1 : 0,
             o: ch.solo ? 1 : 0,
             f: Math.round(ch.filterFreq),
-            i: ch.instrument,
             h: [
               ch.hsl.hueMin,
               ch.hsl.hueMax,
@@ -45,37 +44,31 @@ export function decodeMixFromParam(param: string | null | undefined): MixState |
     const raw = LZString.decompressFromEncodedURIComponent(param);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    // Legacy links without `mm` default to "electronic-legacy" for exact backward compatibility
-    const mode: MappingMode = parsed.mm || "electronic-legacy";
-    const base = createDefaultMixState(
-      typeof parsed.b === "number" ? parsed.b : 114,
-      mode
-    );
+    const base = createDefaultMixState(typeof parsed.b === "number" ? parsed.b : 112);
     if (parsed.s) base.scale = parsed.s;
     if (typeof parsed.t === "number") base.transpose = parsed.t;
     if (typeof parsed.r === "number") base.reverb = parsed.r;
     if (typeof parsed.d === "number") base.delay = parsed.d;
     if (typeof parsed.sd === "number") base.sidechainDepth = parsed.sd;
+    if (parsed.dm === "kit" || parsed.dm === "drumpad") base.drumMode = parsed.dm;
 
     if (parsed.c && typeof parsed.c === "object") {
-      for (const id of Object.keys(base.channels) as ChannelId[]) {
-        const c = parsed.c[id];
-        if (!c) continue;
-        const ch = base.channels[id];
-        if (typeof c.g === "number") ch.gain = c.g;
-        if (typeof c.p === "number") ch.pan = c.p;
-        ch.mute = Boolean(c.m);
-        ch.solo = Boolean(c.o);
-        if (typeof c.f === "number") ch.filterFreq = c.f;
-        if (c.i) ch.instrument = c.i;
-        if (Array.isArray(c.h) && c.h.length === 6) {
-          ch.hsl = {
-            hueMin: c.h[0],
-            hueMax: c.h[1],
-            satMin: c.h[2],
-            satMax: c.h[3],
-            lightMin: c.h[4],
-            lightMax: c.h[5],
+      for (const id of LAYER_ORDER as LayerId[]) {
+        const item = parsed.c[id];
+        if (!item) continue;
+        if (typeof item.g === "number") base.channels[id].gain = item.g;
+        if (typeof item.p === "number") base.channels[id].pan = item.p;
+        if (typeof item.m === "number") base.channels[id].mute = Boolean(item.m);
+        if (typeof item.o === "number") base.channels[id].solo = Boolean(item.o);
+        if (typeof item.f === "number") base.channels[id].filterFreq = item.f;
+        if (Array.isArray(item.h) && item.h.length === 6) {
+          base.channels[id].hsl = {
+            hueMin: item.h[0],
+            hueMax: item.h[1],
+            satMin: item.h[2],
+            satMax: item.h[3],
+            lightMin: item.h[4],
+            lightMax: item.h[5],
           };
         }
       }

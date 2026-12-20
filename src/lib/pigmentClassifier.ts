@@ -1,4 +1,4 @@
-import type { ChromaticChannelId } from "@/types/artwork";
+import type { LayerId } from "@/types/artwork";
 
 export interface OklabColor {
   L: number; // 0..1 perceptual lightness
@@ -9,7 +9,7 @@ export interface OklabColor {
 export interface PigmentAnchor {
   id: string;
   name: string;
-  channel: ChromaticChannelId;
+  layer: LayerId;
   rgb: [number, number, number];
   lab: OklabColor;
   achromaticRole?: "black" | "gray" | "white";
@@ -22,7 +22,6 @@ function srgbToLinear(c: number): number {
 
 /**
  * Converts 8-bit sRGB (0..255) to perceptual OKLab space (Björn Ottosson).
- * OKLab preserves perceptual hue linearity across blues, violets, ochres, and muted tones.
  */
 export function rgbToOklab(r: number, g: number, b: number): OklabColor {
   const lr = srgbToLinear(r);
@@ -41,7 +40,7 @@ export function rgbToOklab(r: number, g: number, b: number): OklabColor {
 }
 
 function oklabDistSq(c1: OklabColor, c2: OklabColor): number {
-  const dL = (c1.L - c2.L) * 0.38; // prioritize chromatic hue/direction over lightness gaps
+  const dL = (c1.L - c2.L) * 0.38;
   const da = c1.a - c2.a;
   const db = c1.b - c2.b;
   return dL * dL + da * da + db * db;
@@ -50,14 +49,14 @@ function oklabDistSq(c1: OklabColor, c2: OklabColor): number {
 function makeAnchor(
   id: string,
   name: string,
-  channel: ChromaticChannelId,
+  layer: LayerId,
   rgb: [number, number, number],
   opts?: { achromaticRole?: "black" | "gray" | "white" }
 ): PigmentAnchor {
   return {
     id,
     name,
-    channel,
+    layer,
     rgb,
     lab: rgbToOklab(rgb[0], rgb[1], rgb[2]),
     achromaticRole: opts?.achromaticRole,
@@ -65,90 +64,84 @@ function makeAnchor(
 }
 
 /**
- * Curated painting pigment anchors in perceptual OKLab space.
- * Covers historical muted pigments (slate blue, pale sky, ochre, olive, terracotta)
- * as well as vivid modern pigments and true achromatic blacks/grays/whites.
+ * 26 curated painting pigment anchors mapped to the 5 continuous electronic layers:
+ * - drums: true achromatic blacks, grays, whites
+ * - bass: dark chromatic shadows
+ * - pad: broad warm/mid harmonic body (ochre, terracotta, forest, slate, carmine)
+ * - lead: vivid focal accents (vermilion, gold, lemon, emerald, ultramarine, magenta)
+ * - fx: ethereal/atmospheric highlights (sky blue, lavender, cream, viridian)
  */
 export const PIGMENT_ANCHORS: PigmentAnchor[] = [
-  // Achromatic / Percussioni (5 lightness steps so neutral/sepia tones never fall into chromatic gaps)
-  makeAnchor("ivory-black", "Nero Avorio", "percussion", [20, 20, 22], { achromaticRole: "black" }),
-  makeAnchor("charcoal-gray", "Grigio Antracite", "percussion", [64, 65, 67], { achromaticRole: "gray" }),
-  makeAnchor("mid-gray", "Grigio Medio", "percussion", [118, 119, 121], { achromaticRole: "gray" }),
-  makeAnchor("ash-gray", "Grigio Cenere", "percussion", [176, 176, 175], { achromaticRole: "gray" }),
-  makeAnchor("titanium-white", "Bianco Titanio", "percussion", [240, 238, 234], { achromaticRole: "white" }),
+  // Ritmo / Percussioni (Acromatici)
+  makeAnchor("ivory-black", "Nero Avorio", "drums", [20, 20, 22], { achromaticRole: "black" }),
+  makeAnchor("charcoal-gray", "Grigio Antracite", "drums", [64, 65, 67], { achromaticRole: "gray" }),
+  makeAnchor("mid-gray", "Grigio Medio", "drums", [118, 119, 121], { achromaticRole: "gray" }),
+  makeAnchor("ash-gray", "Grigio Cenere", "drums", [176, 176, 175], { achromaticRole: "gray" }),
+  makeAnchor("titanium-white", "Bianco Titanio", "drums", [240, 238, 234], { achromaticRole: "white" }),
 
-  // Ombre & Colori scuri -> Basso Elettrico
+  // Basso (Ombre & Colori scuri)
   makeAnchor("shadow-indigo", "Blu Notte", "bass", [24, 32, 62]),
   makeAnchor("shadow-umber", "Terra d'Ombra", "bass", [54, 38, 28]),
   makeAnchor("shadow-forest", "Verde Cupo", "bass", [24, 48, 34]),
   makeAnchor("shadow-bordeaux", "Bordeaux Scuro", "bass", [62, 22, 32]),
 
-  // Archi -> Chitarre (Verdi / Smeraldo / Salvia)
-  makeAnchor("forest-green", "Verde Bosco", "strings", [34, 74, 48]),
-  makeAnchor("emerald-green", "Verde Smeraldo", "strings", [46, 142, 92]),
-  makeAnchor("sage-green", "Verde Salvia", "strings", [108, 134, 102]),
-  makeAnchor("viridian", "Verde Veronese", "strings", [52, 155, 142]),
+  // Tappeto / Pad (Corpo armonico caldo/medio)
+  makeAnchor("forest-green", "Verde Bosco", "pad", [34, 74, 48]),
+  makeAnchor("sage-green", "Verde Salvia", "pad", [108, 134, 102]),
+  makeAnchor("carmine", "Rosso Carminio", "pad", [138, 36, 48]),
+  makeAnchor("terracotta", "Terracotta", "pad", [198, 102, 58]),
+  makeAnchor("burnt-sienna", "Terra di Siena", "pad", [132, 74, 52]),
+  makeAnchor("slate-blue", "Blu Ardesia", "pad", [78, 98, 124]),
+  makeAnchor("yellow-ochre", "Ocra Gialla", "pad", [176, 132, 66]),
 
-  // Sintetizzatori (Rossi / Arancioni / Terracotta / Magenta)
-  makeAnchor("vermilion", "Rosso Vermiglio", "synth", [202, 58, 42]),
-  makeAnchor("carmine", "Rosso Carminio", "synth", [138, 36, 48]),
-  makeAnchor("terracotta", "Terracotta / Arancio", "synth", [198, 102, 58]),
-  makeAnchor("burnt-sienna", "Terra di Siena", "synth", [132, 74, 52]),
-  makeAnchor("magenta-rose", "Magenta / Rosa", "synth", [182, 72, 118]),
+  // Melodia / Arpeggio (Accenti vividi)
+  makeAnchor("vermilion", "Rosso Vermiglio", "lead", [202, 58, 42]),
+  makeAnchor("emerald-green", "Verde Smeraldo", "lead", [46, 142, 92]),
+  makeAnchor("ultramarine", "Blu Oltremare", "lead", [36, 66, 142]),
+  makeAnchor("cerulean", "Blu Ceruleo", "lead", [44, 138, 172]),
+  makeAnchor("gold-yellow", "Giallo Oro", "lead", [222, 178, 38]),
+  makeAnchor("lemon-yellow", "Giallo Limone", "lead", [232, 218, 92]),
+  makeAnchor("magenta-rose", "Magenta / Rosa", "lead", [182, 72, 118]),
 
-  // Piano & Organo (Ciani / Azzurri / Blu / Viola)
-  makeAnchor("sky-blue", "Azzurro Cielo", "woodwinds", [142, 166, 178]),
-  makeAnchor("slate-blue", "Blu Ardesia", "woodwinds", [78, 98, 124]),
-  makeAnchor("ultramarine", "Blu Oltremare", "woodwinds", [36, 66, 142]),
-  makeAnchor("cerulean", "Blu Ceruleo / Ciano", "woodwinds", [44, 138, 172]),
-  makeAnchor("violet-indigo", "Viola / Indaco", "woodwinds", [96, 68, 138]),
-
-  // Tastiere & Ance (Gialli / Ori / Ocre)
-  makeAnchor("gold-yellow", "Giallo Oro", "keyboards", [222, 178, 38]),
-  makeAnchor("yellow-ochre", "Ocra Gialla", "keyboards", [176, 132, 66]),
-  makeAnchor("lemon-yellow", "Giallo Limone", "keyboards", [232, 218, 92]),
-  makeAnchor("warm-cream", "Crema Dorato", "keyboards", [210, 188, 138]),
+  // Atmosfera / FX (Luci eteree & velature)
+  makeAnchor("sky-blue", "Azzurro Cielo", "fx", [142, 166, 178]),
+  makeAnchor("viridian", "Verde Veronese", "fx", [52, 155, 142]),
+  makeAnchor("violet-indigo", "Viola / Indaco", "fx", [96, 68, 138]),
+  makeAnchor("warm-cream", "Crema Dorato", "fx", [210, 188, 138]),
 ];
 
 export interface PigmentClassification {
-  channel: ChromaticChannelId;
+  layer: LayerId;
   anchor: PigmentAnchor;
-  secondaryChannel: ChromaticChannelId | null;
-  secondaryWeight: number; // 0..0.45 soft blend weight
-  chroma: number; // perceptual colorfulness (0..~0.4)
+  secondaryLayer: LayerId | null;
+  secondaryWeight: number;
+  chroma: number;
   achromaticRole?: "black" | "gray" | "white";
 }
 
-/**
- * Classifies an RGB pixel against curated OKLab pigment anchors.
- * Every pixel maps cleanly to its closest perceptual pigment, preventing
- * muted historical blues/ochres from falling into grays or being dropped.
- */
 export function classifyPixelPigment(r: number, g: number, b: number): PigmentClassification {
   const lab = rgbToOklab(r, g, b);
   const chroma = Math.sqrt(lab.a * lab.a + lab.b * lab.b);
 
-  // Strictly achromatic pixels (grays, blacks, whites) always stay in percussion
   if (chroma < 0.02) {
     const role: "black" | "gray" | "white" =
       lab.L < 0.34 ? "black" : lab.L > 0.76 ? "white" : "gray";
     const anchorIdx = role === "black" ? 0 : role === "white" ? 4 : 2;
     return {
-      channel: "percussion",
+      layer: "drums",
       anchor: PIGMENT_ANCHORS[anchorIdx],
-      secondaryChannel: null,
+      secondaryLayer: null,
       secondaryWeight: 0,
       chroma,
       achromaticRole: role,
     };
   }
 
-  // Dark chromatic shadows (L < 0.42 in OKLab with real color) -> Basso Elettrico
   if (lab.L < 0.42 && chroma >= 0.022) {
-    let bestBass = PIGMENT_ANCHORS[5]; // shadow-indigo
+    let bestBass = PIGMENT_ANCHORS[5];
     let bestBassDist = Infinity;
     for (const anchor of PIGMENT_ANCHORS) {
-      if (anchor.channel !== "bass") continue;
+      if (anchor.layer !== "bass") continue;
       const d = oklabDistSq(lab, anchor.lab);
       if (d < bestBassDist) {
         bestBassDist = d;
@@ -156,9 +149,9 @@ export function classifyPixelPigment(r: number, g: number, b: number): PigmentCl
       }
     }
     return {
-      channel: "bass",
+      layer: "bass",
       anchor: bestBass,
-      secondaryChannel: null,
+      secondaryLayer: null,
       secondaryWeight: 0,
       chroma,
       achromaticRole: undefined,
@@ -171,9 +164,9 @@ export function classifyPixelPigment(r: number, g: number, b: number): PigmentCl
   let secondDist = Infinity;
 
   for (const anchor of PIGMENT_ANCHORS) {
-    if (anchor.channel === "bass") continue;
+    if (anchor.layer === "bass") continue;
     let d = oklabDistSq(lab, anchor.lab);
-    if (anchor.channel === "percussion" && chroma > 0.032) {
+    if (anchor.layer === "drums" && chroma > 0.032) {
       d += 0.0055;
     }
 
@@ -188,20 +181,20 @@ export function classifyPixelPigment(r: number, g: number, b: number): PigmentCl
     }
   }
 
-  let secondaryChannel: ChromaticChannelId | null = null;
+  let secondaryLayer: LayerId | null = null;
   let secondaryWeight = 0;
-  if (chroma >= 0.032 && second.channel !== best.channel && secondDist > 0) {
+  if (chroma >= 0.032 && second.layer !== best.layer && secondDist > 0) {
     const ratio = Math.sqrt(bestDist) / Math.sqrt(secondDist);
     if (ratio > 0.72) {
-      secondaryChannel = second.channel;
+      secondaryLayer = second.layer;
       secondaryWeight = Math.min(0.4, (ratio - 0.72) * 1.4);
     }
   }
 
   return {
-    channel: best.channel,
+    layer: best.layer,
     anchor: best,
-    secondaryChannel,
+    secondaryLayer,
     secondaryWeight,
     chroma,
     achromaticRole: best.achromaticRole,

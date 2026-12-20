@@ -13,8 +13,14 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Sparkles,
 } from "lucide-react";
-import { ArtworkSummary, ChannelId, MixState } from "@/types/artwork";
+import {
+  ArtworkSummary,
+  ChannelId,
+  HansContextProfile,
+  MixState,
+} from "@/types/artwork";
 import {
   CompiledScore,
   PixelGrid,
@@ -24,12 +30,13 @@ import {
   extractImageGrid,
   hueToSemitone,
   matchesHsl,
-  resolveChannelForPixel,
-} from "@/lib/synesthesia";
+  resolveLayerForPixel,
+} from "@/lib/hans";
 import { audioEngine } from "@/lib/audioEngine";
 import { decodeMixFromParam, encodeMixToParam } from "@/lib/mixShare";
 import { AbletonConsole } from "./AbletonConsole";
 import { WaveformMonitor } from "./WaveformMonitor";
+import { SpectrogramCanvas } from "./SpectrogramCanvas";
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -39,6 +46,16 @@ function formatTime(sec: number): string {
   const rem = s % 60;
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
+
+const VIBE_LABELS: Record<HansContextProfile["vibe"], string> = {
+  serene: "Serena",
+  melancholic: "Malinconica",
+  dramatic: "Drammatica",
+  joyful: "Solare",
+  mystical: "Mistica",
+  turbulent: "Turbolenta",
+  balanced: "Equilibrata",
+};
 
 export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const searchParams = useSearchParams();
@@ -50,7 +67,6 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const seekRef = useRef<HTMLInputElement | null>(null);
   const stepTextRef = useRef<HTMLSpanElement | null>(null);
 
-  // Refs for smooth animation with zero React re-renders
   const currentStepRef = useRef(0);
   const waveformProgressRef = useRef(0);
   const activeEventRef = useRef<StepEvent | null>(null);
@@ -58,102 +74,176 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const previewChannelRef = useRef<ChannelId | null>(null);
 
   const [grid, setGrid] = useState<PixelGrid | null>(null);
+  const [hansContext, setHansContext] = useState<HansContextProfile | null>(null);
   const [mix, setMix] = useState<MixState>(() => {
-    return decodeMixFromParam(mixParam) || createDefaultMixState(114);
+    return decodeMixFromParam(mixParam) || createDefaultMixState(112);
   });
   const [isPlaying, setIsPlaying] = useState(false);
+  const [wakeTrigger, setWakeTrigger] = useState(0);
   const [previewChannel, setPreviewChannel] = useState<ChannelId | null>(null);
   const [imageReady, setImageReady] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [useFallbackThumb, setUseFallbackThumb] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [isSmartphone, setIsSmartphone] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const activeImageUrl =
-    useFallbackThumb && artwork.thumbnailUrl ? artwork.thumbnailUrl : artwork.imageUrl;
-  const proxiedUrl = useMemo(
-    () => `/api/image-proxy?url=${encodeURIComponent(activeImageUrl)}`,
-    [activeImageUrl]
-  );
+  const isLocalImage =
+    artwork.source === "upload" ||
+    artwork.imageUrl.startsWith("data:") ||
+    artwork.imageUrl.startsWith("blob:");
 
-  useEffect(() => {
-    previewChannelRef.current = previewChannel;
-  }, [previewChannel]);
+  const activeUrl =
+    useFallbackThumb && artwork.thumbnailUrl
+      ? artwork.thumbnailUrl
+      : artwork.imageUrl;
 
-  useEffect(() => {
-    isPlayingRef.current = isPlaying;
-  }, [isPlaying]);
+  const proxiedUrl = isLocalImage
+    ? activeUrl
+    : `/api/image-proxy?url=${encodeURIComponent(activeUrl)}`;
 
+  // Fetch HANS context (Gemini + Google Search Grounding, or Gemini Vision for uploads)
   useEffect(() => {
-    const check = () => setIsSmartphone(window.innerWidth < 768);
-    check();
-    window.addEventListener("resize", check);
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", onFs);
+    let cancelled = false;
+    async function loadHansContext() {
+      try {
+        let payload: Record<string, unknown> = {
+          title: artwork.title,
+          artist: artwork.artist,
+          date: artwork.date,
+        };
+        if (isLocalImage && activeUrl.startsWith("data:")) {
+          const match = /^data:([^;]+);base64,(.+)$/.exec(activeUrl);
+          if (match) {
+            payload = { mimeType: match[1], imageBase64: match[2] };
+          }
+        }
+        const res = await fetch("/api/hans-context", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as HansContextProfile;
+        if (!cancelled) {
+          setHansContext(data);
+        }
+      } catch {
+        // Visual fallback continues seamlessly
+      }
+    }
+    void loadHansContext();
     return () => {
-      window.removeEventListener("resize", check);
-      document.removeEventListener("fullscreenchange", onFs);
-      audioEngine.stop();
+      cancelled = true;
     };
-  }, []);
+  }, [artwork.title, artwork.artist, artwork.date, isLocalImage, activeUrl]);
 
   const score: CompiledScore | null = useMemo(() => {
     if (!grid) return null;
     return compileScore(grid, mix);
   }, [grid, mix]);
 
-  const handleStepFromAudio = useCallback(
-    (step: number, event: StepEvent) => {
-      currentStepRef.current = step;
-      activeEventRef.current = event;
-      if (seekRef.current) {
-        seekRef.current.value = String(step);
-      }
-      if (stepTextRef.current && score) {
-        const cur = formatTime(step * score.stepDurationSec);
-        const tot = formatTime(score.totalDurationSec);
-        stepTextRef.current.textContent = `${cur} / ${tot}`;
-      }
-    },
-    [score]
-  );
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
   useEffect(() => {
-    if (!score) return;
-    audioEngine.applyMixState(mix);
-    audioEngine.setScore(score, handleStepFromAudio);
-  }, [score, mix, handleStepFromAudio]);
+    previewChannelRef.current = previewChannel;
+  }, [previewChannel]);
 
-  const handleImageLoad = useCallback(() => {
-    const img = imgRef.current;
-    if (!img) return;
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFs);
+      audioEngine.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    audioEngine.applyMixState(mix);
+  }, [mix]);
+
+  // Re-extract grid when HANS context arrives so BPM/scale/mood reflect the emotional vibe
+  useEffect(() => {
+    if (!imageReady || !imgRef.current || !hansContext) return;
     try {
-      const extracted = extractImageGrid(img);
+      const extracted = extractImageGrid(imgRef.current, hansContext);
       setGrid(extracted);
-      setImageReady(true);
       if (!mixParam) {
         setMix(
           createDefaultMixState(
             extracted.suggestedBpm,
-            extracted.suggestedMappingMode,
-            extracted.chromaticProfile
+            extracted.layerProfile,
+            extracted.energyScore
           )
         );
       }
     } catch {
+      // ignore
+    }
+  }, [hansContext, imageReady, mixParam]);
+
+  useEffect(() => {
+    if (!score) return;
+    audioEngine.setScore(score, (step, event) => {
+      currentStepRef.current = step;
+      activeEventRef.current = event;
+      waveformProgressRef.current = event.colNorm;
+      if (seekRef.current && document.activeElement !== seekRef.current) {
+        seekRef.current.value = String(step);
+      }
+      if (stepTextRef.current) {
+        stepTextRef.current.textContent = `${formatTime(
+          step * score.stepDurationSec
+        )} / ${formatTime(score.totalDurationSec)}`;
+      }
+    });
+  }, [score]);
+
+  const handleImageLoad = () => {
+    const img = imgRef.current;
+    if (!img) return;
+    try {
+      const extracted = extractImageGrid(img, hansContext);
+      setGrid(extracted);
+      if (!mixParam) {
+        setMix(
+          createDefaultMixState(
+            extracted.suggestedBpm,
+            extracted.layerProfile,
+            extracted.energyScore
+          )
+        );
+      }
+      setImageReady(true);
+    } catch {
       setImageError(true);
     }
-  }, [mixParam]);
+  };
 
   const handleTogglePlay = async () => {
     if (!score) return;
-    await audioEngine.init(isSmartphone, mix);
-    audioEngine.setScore(score, handleStepFromAudio);
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
     } else {
+      const isMobile =
+        typeof navigator !== "undefined" &&
+        /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+      await audioEngine.init(isMobile, mix);
+      audioEngine.setScore(score, (step, event) => {
+        currentStepRef.current = step;
+        activeEventRef.current = event;
+        waveformProgressRef.current = event.colNorm;
+        if (seekRef.current && document.activeElement !== seekRef.current) {
+          seekRef.current.value = String(step);
+        }
+        if (stepTextRef.current) {
+          stepTextRef.current.textContent = `${formatTime(
+            step * score.stepDurationSec
+          )} / ${formatTime(score.totalDurationSec)}`;
+        }
+      });
       await audioEngine.play();
       setIsPlaying(true);
     }
@@ -183,26 +273,6 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         nextStep * score.stepDurationSec
       )} / ${formatTime(score.totalDurationSec)}`;
     }
-    const canvas = overlayRef.current;
-    if (canvas && score) {
-      const cw = canvas.clientWidth || 800;
-      const ch = canvas.clientHeight || 540;
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
-      }
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const playX = ((nextStep + 0.5) / score.steps.length) * canvas.width;
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(playX, 0);
-        ctx.lineTo(playX, canvas.height);
-        ctx.stroke();
-      }
-    }
   };
 
   const handleResetMix = () => {
@@ -210,8 +280,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     setMix(
       createDefaultMixState(
         grid.suggestedBpm,
-        grid.suggestedMappingMode,
-        grid.chromaticProfile
+        grid.layerProfile,
+        grid.energyScore
       )
     );
   };
@@ -224,11 +294,12 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         await document.exitFullscreen();
       }
     } catch {
-      // Ignore if fullscreen is blocked
+      // ignore
     }
   };
 
   const handleShare = async () => {
+    if (isLocalImage) return;
     const encoded = encodeMixToParam(mix);
     const url = `${window.location.origin}/artwork/${artwork.source}/${artwork.sourceId}?mix=${encoded}`;
     try {
@@ -240,48 +311,52 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     }
   };
 
-  const handleCanvasInteract = async (
-    e: React.PointerEvent<HTMLCanvasElement>
-  ) => {
+  const handleCanvasInteract = async (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!grid || !overlayRef.current) return;
     const rect = overlayRef.current.getBoundingClientRect();
-    const xNorm = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const yNorm = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
-    const col = Math.min(grid.cols - 1, Math.floor(xNorm * grid.cols));
-    const row = Math.min(grid.rows - 1, Math.floor(yNorm * grid.rows));
-    const px = grid.pixels[row * grid.cols + col];
+    const xNorm = Math.min(0.999, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const yNorm = Math.min(0.999, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const gx = Math.floor(xNorm * grid.cols);
+    const gy = Math.floor(yNorm * grid.rows);
+    const px = grid.pixels[gy * grid.cols + gx];
     if (!px) return;
 
-    await audioEngine.init(isSmartphone, mix);
-    const { semitone, octaveBoost } = hueToSemitone(px.h);
-    const octave = (px.l < 40 ? 3 : px.l > 68 ? 5 : 4) + octaveBoost;
+    const isMobile =
+      typeof navigator !== "undefined" &&
+      /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+    await audioEngine.init(isMobile, mix);
+    const { semitone } = hueToSemitone(px.h);
+    const octave = px.l > 65 ? 5 : px.l < 30 ? 3 : 4;
     const note = `${NOTE_NAMES[(semitone + mix.transpose + 12) % 12]}${octave}`;
-    const channelId = resolveChannelForPixel(px, mix);
-    audioEngine.playTouchNote(note, Math.max(0.35, px.s / 100), channelId);
+    const targetChannel = resolveLayerForPixel(px, mix);
+    audioEngine.playTouchNote(note, 0.72, targetChannel);
+    setWakeTrigger((n) => n + 1);
   };
 
   const drawOverlay = useCallback(() => {
     const canvas = overlayRef.current;
     if (!canvas || !grid) return;
-    const cw = canvas.clientWidth;
-    const ch = canvas.clientHeight;
-    if (cw > 0 && ch > 0 && (canvas.width !== cw || canvas.height !== ch)) {
-      canvas.width = cw;
-      canvas.height = ch;
+
+    const w = canvas.clientWidth || 800;
+    const h = canvas.clientHeight || 540;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
     }
+
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const w = canvas.width;
-    const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const prevCh = previewChannelRef.current;
-    if (prevCh) {
-      const range = mix.channels[prevCh].hsl;
+    const preview = previewChannelRef.current;
+    if (preview) {
+      const range = mix.channels[preview].hsl;
       const cellW = w / grid.cols;
       const cellH = h / grid.rows;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.32)";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = mix.channels[preview].color;
       for (let y = 0; y < grid.rows; y++) {
         for (let x = 0; x < grid.cols; x++) {
           const px = grid.pixels[y * grid.cols + x];
@@ -313,14 +388,12 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         const py = Math.max(16, Math.min(h - 16, pt.yNorm * h));
         const radius = 5 + pt.intensity * 10;
 
-        // Outer colored halo
         ctx.beginPath();
         ctx.arc(playX, py, radius, 0, Math.PI * 2);
         ctx.fillStyle = pt.color;
         ctx.globalAlpha = 0.35;
         ctx.fill();
 
-        // Crisp colored dot + bright core
         ctx.beginPath();
         ctx.arc(playX, py, radius * 0.62, 0, Math.PI * 2);
         ctx.fillStyle = pt.color;
@@ -333,7 +406,6 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         ctx.globalAlpha = 0.95;
         ctx.fill();
 
-        // Channel label pill next to the dot
         if (pt.label) {
           const textW = ctx.measureText(pt.label).width;
           const padX = 6;
@@ -377,14 +449,13 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       ref={containerRef}
       className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#121212] text-white select-none"
     >
-      {/* Floating Minimal Top Bar (Google Arts & Culture Viewing Room style) */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/30 to-transparent px-4 py-4 sm:px-7">
         <Link
           href="/"
           className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-black/50 px-3.5 py-2 text-xs font-medium text-zinc-100 backdrop-blur-md transition hover:bg-black/80"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span className="hidden sm:inline">Galleria</span>
+          <span className="hidden sm:inline">Playlist</span>
         </Link>
 
         <div className="mx-4 min-w-0 max-w-xl text-center">
@@ -411,46 +482,47 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={handleShare}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 shadow-lg transition hover:bg-zinc-200 cursor-pointer"
-          >
-            {copied ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                <span>Copiato</span>
-              </>
-            ) : (
-              <>
-                <Share2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Condividi</span>
-              </>
-            )}
-          </button>
+          {!isLocalImage && (
+            <button
+              type="button"
+              onClick={handleShare}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-medium text-zinc-900 shadow-lg transition hover:bg-zinc-200 cursor-pointer"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Copiato</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Condividi</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Fullscreen Artwork Stage */}
       <main className="relative flex h-full w-full items-center justify-center p-2 sm:p-6">
         {!imageReady && !imageError && (
           <div className="flex flex-col items-center gap-3 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin" />
             <span className="text-xs tracking-wide">
-              Caricamento opera e lettura cromatica...
+              HANS sta leggendo l&apos;opera e le Waveform...
             </span>
           </div>
         )}
 
         {imageError && (
           <div className="rounded-2xl bg-black/70 px-6 py-5 text-center text-sm text-zinc-300 backdrop-blur-md">
-            Impossibile caricare l&apos;immagine da questo museo.
+            Impossibile caricare l&apos;immagine.
             <div className="mt-3">
               <Link
                 href="/"
                 className="inline-block rounded-full bg-white px-4 py-1.5 text-xs font-medium text-zinc-900"
               >
-                Torna alla galleria
+                Torna alla Playlist
               </Link>
             </div>
           </div>
@@ -476,7 +548,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
                   setImageError(true);
                 }
               }}
-              className="max-h-[calc(100dvh-230px)] max-w-[calc(100vw-24px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] lg:max-h-[calc(100dvh-110px)] lg:max-w-[calc(100vw-460px)]"
+              className="max-h-[calc(100dvh-280px)] max-w-[calc(100vw-24px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] lg:max-h-[calc(100dvh-115px)] lg:max-w-[calc(100vw-460px)]"
             />
             <canvas
               ref={overlayRef}
@@ -488,85 +560,126 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
           </div>
 
           {grid && (
-            <aside className="flex w-full max-w-md flex-col rounded-xl border border-white/10 bg-[#0b0b0f]/90 p-3 shadow-2xl backdrop-blur-md lg:w-[340px] xl:w-[380px]">
-              <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-zinc-400">
-                <span className="font-mono uppercase tracking-wider text-zinc-300">
-                  Waveform Luma (IRE)
-                </span>
-                <span className="font-mono text-[10px] text-zinc-500">
-                  0–100%
-                </span>
+            <aside className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-white/10 bg-[#0b0b0f]/90 p-3 shadow-2xl backdrop-blur-md lg:w-[340px] xl:w-[380px]">
+              {hansContext && (
+                <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 text-[11px]">
+                  <div className="flex items-center justify-between text-amber-400">
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider">
+                      <Sparkles className="h-3 w-3" />
+                      HANS · Vibe {VIBE_LABELS[hansContext.vibe]}
+                    </span>
+                    <span className="font-mono text-[9px] text-zinc-500">
+                      {hansContext.source === "gemini-search"
+                        ? "Google Search"
+                        : hansContext.source === "gemini-vision"
+                        ? "Vision AI"
+                        : "Visiva"}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-zinc-300">
+                    {hansContext.summary}
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                  <span className="font-mono uppercase tracking-wider text-zinc-300">
+                    Waveform Luma (IRE)
+                  </span>
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    0–100%
+                  </span>
+                </div>
+                <div className="h-[115px] w-full lg:h-[155px]">
+                  <WaveformMonitor
+                    source={grid}
+                    mode="luma-color"
+                    progressRef={waveformProgressRef}
+                    isPlaying={isPlaying}
+                    p25Lightness={grid.p25Lightness}
+                    p75Lightness={grid.p75Lightness}
+                  />
+                </div>
               </div>
-              <div className="h-[130px] w-full lg:h-[220px]">
-                <WaveformMonitor
-                  source={grid}
-                  mode="luma-color"
-                  progressRef={waveformProgressRef}
-                  isPlaying={isPlaying}
-                  p25Lightness={grid.p25Lightness}
-                  p75Lightness={grid.p75Lightness}
-                />
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                  <span className="font-mono uppercase tracking-wider text-zinc-300">
+                    Spettrogramma Live
+                  </span>
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    40Hz–16k
+                  </span>
+                </div>
+                <div className="h-[95px] w-full lg:h-[125px]">
+                  <SpectrogramCanvas
+                    fillFrequencyData={(buf) => audioEngine.fillFrequencyData(buf)}
+                    sampleRate={audioEngine.getSampleRate()}
+                    frequencyBinCount={audioEngine.getFrequencyBinCount() || 1024}
+                    isPlaying={isPlaying}
+                    wakeTrigger={wakeTrigger}
+                  />
+                </div>
               </div>
             </aside>
           )}
         </div>
       </main>
 
-      {/* Floating Bottom Scrubber Bar */}
       <div className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-4">
         <div className="pointer-events-auto flex w-full max-w-lg items-center gap-3 rounded-full border border-white/15 bg-black/70 px-4 py-2.5 shadow-2xl backdrop-blur-xl">
           <button
             type="button"
+            disabled={!score}
             onClick={handleTogglePlay}
-            disabled={!imageReady}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-40 cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 transition hover:scale-105 disabled:opacity-40 cursor-pointer"
             aria-label={isPlaying ? "Pausa" : "Riproduci"}
           >
             {isPlaying ? (
               <Pause className="h-4 w-4 fill-current" />
             ) : (
-              <Play className="ml-0.5 h-4 w-4 fill-current" />
+              <Play className="h-4 w-4 translate-x-0.5 fill-current" />
             )}
           </button>
 
           <button
             type="button"
             onClick={handleRewind}
-            disabled={!imageReady}
             title="Torna all'inizio"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40 cursor-pointer"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-zinc-300 transition hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
 
-          {/* Draggable / Seekable Scrubber */}
-          <div className="flex flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
+              <span className="truncate font-medium">
+                {grid ? `${grid.electronicMood} · ${score?.rootNoteName} ${score?.activeScale}` : "..."}
+                {" · "}
+                {mix.bpm} BPM
+              </span>
+              <span
+                ref={stepTextRef}
+                className="shrink-0 font-mono text-[10px] text-zinc-400"
+              >
+                00:00 / {score ? formatTime(score.totalDurationSec) : "00:00"}
+              </span>
+            </div>
+
             <input
               ref={seekRef}
               type="range"
               min={0}
-              max={score ? score.steps.length - 1 : 255}
+              max={score ? Math.max(0, score.steps.length - 1) : 0}
               defaultValue={0}
-              disabled={!imageReady}
               onChange={handleSeek}
-              aria-label="Posizione riproduzione"
-              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/25 accent-white"
+              className="h-1 w-full accent-white cursor-pointer"
             />
-            <div className="flex items-center justify-between text-[10px] text-zinc-300">
-              <span className="font-mono truncate">
-                {score && grid
-                  ? `${grid.electronicMood} · ${score.rootNoteName} ${score.activeScale} · ${mix.bpm} BPM`
-                  : "Analisi..."}
-              </span>
-              <span ref={stepTextRef} className="font-mono text-zinc-400 shrink-0 ml-2">
-                00:00 / {score ? formatTime(score.totalDurationSec) : "00:00"}
-              </span>
-            </div>
           </div>
         </div>
       </div>
 
-      {/* Collapsible Ableton Console (Tablet & Desktop only) */}
       {score && (
         <AbletonConsole
           mix={mix}

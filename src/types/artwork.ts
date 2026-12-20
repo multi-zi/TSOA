@@ -5,10 +5,12 @@ export type MuseumSource =
   | "wikimedia"
   | "google_art"
   | "rijksmuseum"
-  | "walters";
+  | "walters"
+  | "curated"
+  | "upload";
 
 export interface ArtworkSummary {
-  id: string; // e.g. "aic:27992"
+  id: string;
   source: MuseumSource;
   sourceId: string;
   title: string;
@@ -22,29 +24,8 @@ export interface ArtworkSummary {
   externalUrl?: string;
 }
 
-export type LegacyChannelId = "melody" | "harmony" | "rhythm" | "ambient";
-
-export type ChromaticChannelId =
-  | "strings"
-  | "synth"
-  | "woodwinds"
-  | "keyboards"
-  | "bass"
-  | "percussion";
-
-export type ChannelId = LegacyChannelId | ChromaticChannelId;
-
-export type MappingMode =
-  | "spatial-staff"
-  | "pure-synesthesia"
-  | "hybrid-arrangement"
-  | "electronic-legacy";
-
-export type ArrangementArchetype =
-  | "crescendo"
-  | "impact"
-  | "ambient"
-  | "alternating";
+export type LayerId = "pad" | "bass" | "lead" | "drums" | "fx";
+export type ChannelId = LayerId;
 
 export type MusicalScale =
   | "auto"
@@ -53,27 +34,24 @@ export type MusicalScale =
   | "minor"
   | "pentatonic"
   | "dorian"
-  | "chromatic";
+  | "phrygian";
 
-export type InstrumentPreset =
-  | "piano"
-  | "harp"
-  | "marimba"
-  | "rhodes"
-  | "strings"
-  | "percussion"
-  | "pad"
-  | "drums"
-  | "winds"
-  | "orchestral_strings"
-  | "guitar"
-  | "bass"
-  | "keys"
-  | "choir_pad"
-  | "brass"
-  | "synth"
-  | "woodwinds"
-  | "keyboards";
+export type HansVibe =
+  | "serene"
+  | "melancholic"
+  | "dramatic"
+  | "joyful"
+  | "mystical"
+  | "turbulent"
+  | "balanced";
+
+export interface HansContextProfile {
+  vibe: HansVibe;
+  warmthBias: number; // -1 (cold) to +1 (warm)
+  tensionBias: number; // 0 (calm) to 1 (tense/dramatic)
+  summary: string;
+  source: "gemini-search" | "gemini-vision" | "visual-fallback";
+}
 
 export interface HslRange {
   hueMin: number; // 0-360
@@ -84,8 +62,8 @@ export interface HslRange {
   lightMax: number; // 0-100
 }
 
-export interface ChannelConfig {
-  id: ChannelId;
+export interface LayerConfig {
+  id: LayerId;
   label: string;
   subtitle: string;
   color: string;
@@ -94,18 +72,16 @@ export interface ChannelConfig {
   mute: boolean;
   solo: boolean;
   filterFreq: number; // 200 to 16000 Hz
-  instrument: InstrumentPreset;
   hsl: HslRange;
 }
 
 export interface MixState {
-  bpm: number; // 50 to 140
+  bpm: number; // 65 to 145
   scale: MusicalScale;
   transpose: number; // -12 to +12 semitones
   reverb: number; // 0 to 1
   delay: number; // 0 to 0.7
-  mappingMode: MappingMode;
-  drumMode?: "kit" | "drumpad";
   sidechainDepth: number; // 0 to 1
-  channels: Record<ChannelId, ChannelConfig>;
+  drumMode: "kit" | "drumpad";
+  channels: Record<LayerId, LayerConfig>;
 }
