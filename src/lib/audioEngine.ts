@@ -735,7 +735,55 @@ class HansElectronicEngine {
     this.meterPeaks.bass = Math.min(1, peakGain * 2.2);
   }
 
-  /** Juno / Prophet Unison Pluck Arpeggio & Dub Techno Chord Stabs */
+  /** Crystalline 2-Operator FM Bell / Shimmer Pluck for Yellows & Golds */
+  private triggerFmBell(ev: HansStepEvent, time: number): void {
+    if (!this.ctx || !this.buses.fx || !ev.note) return;
+    const dest = this.buses.fx.hpf;
+    const freq = noteToFreq(ev.note);
+
+    const carrier = this.ctx.createOscillator();
+    const mod = this.ctx.createOscillator();
+    const modGain = this.ctx.createGain();
+    const env = this.ctx.createGain();
+
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(freq, time);
+    // 2:1 / 3.5:1 metallic glassy FM ratio
+    mod.type = "sine";
+    mod.frequency.setValueAtTime(freq * 3.0, time);
+    modGain.gain.setValueAtTime(freq * 1.45, time);
+    modGain.gain.exponentialRampToValueAtTime(1, time + Math.min(0.28, ev.durationSec * 0.6));
+
+    const peak = ev.velocity * 0.16;
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(peak, time + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.0001, time + Math.max(0.25, ev.durationSec));
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, ev.panOffset)), time);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(env);
+    env.connect(panner);
+    panner.connect(dest);
+
+    const stopAt = time + Math.max(0.3, ev.durationSec) + 0.08;
+    carrier.start(time);
+    mod.start(time);
+    carrier.stop(stopAt);
+    mod.stop(stopAt);
+    carrier.onended = () => {
+      carrier.disconnect();
+      mod.disconnect();
+      modGain.disconnect();
+      env.disconnect();
+      panner.disconnect();
+    };
+    this.meterPeaks.fx = Math.min(1, ev.velocity * 0.85);
+  }
+
+  /** Juno / Prophet Unison Pluck Arpeggio, Dub Techno Stabs & Acid Leads */
   private triggerElectronicSynth(ev: HansStepEvent, time: number): void {
     if (!this.ctx || !this.buses.lead) return;
     const dest = this.buses.lead.hpf;
@@ -744,7 +792,9 @@ class HansElectronicEngine {
 
     const chordScale = 1 / Math.sqrt(noteList.length);
     const open = ev.arpOpen ?? 0.5;
-    const peakGain = ev.velocity * (ev.isDubChord ? 0.2 : 0.16) * chordScale;
+    const isAcidLead = ev.synthVoice === "acid-lead";
+    const peakGain =
+      ev.velocity * (ev.isDubChord ? 0.2 : isAcidLead ? 0.18 : 0.15) * chordScale;
 
     noteList.forEach((n, idx) => {
       if (!this.ctx) return;
@@ -753,20 +803,19 @@ class HansElectronicEngine {
 
       const osc1 = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
-      osc1.type = "sawtooth";
+      osc1.type = isAcidLead ? "square" : "sawtooth";
       osc2.type = ev.isDubChord ? "triangle" : "sawtooth";
       osc1.frequency.setValueAtTime(freq, t);
       osc2.frequency.setValueAtTime(freq, t);
-      osc1.detune.setValueAtTime(-8, t);
-      osc2.detune.setValueAtTime(8, t);
+      osc1.detune.setValueAtTime(isAcidLead ? -5 : -8, t);
+      osc2.detune.setValueAtTime(isAcidLead ? 5 : 8, t);
 
-      // Snappy electronic pluck filter envelope (opens smoothly with Waveform automation!)
       const flt = this.ctx.createBiquadFilter();
       flt.type = "lowpass";
-      flt.Q.value = ev.resonance;
+      flt.Q.value = isAcidLead ? Math.max(3.5, ev.resonance) : ev.resonance;
       const startCut = Math.min(10500, Math.max(480, ev.cutoff));
       const endCut = Math.max(240, startCut * (0.22 + open * 0.25));
-      const fltDecay = ev.isDubChord ? 0.24 : 0.14 + open * 0.16;
+      const fltDecay = ev.isDubChord ? 0.24 : isAcidLead ? 0.2 : 0.14 + open * 0.16;
 
       flt.frequency.setValueAtTime(startCut, t);
       flt.frequency.exponentialRampToValueAtTime(endCut, t + fltDecay);
@@ -779,9 +828,17 @@ class HansElectronicEngine {
       const panner = this.ctx.createStereoPanner();
       panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, ev.panOffset)), t);
 
+      let shaper: WaveShaperNode | null = null;
       osc1.connect(flt);
       osc2.connect(flt);
-      flt.connect(env);
+      if (isAcidLead) {
+        shaper = this.ctx.createWaveShaper();
+        shaper.curve = this.softClipCurve;
+        flt.connect(shaper);
+        shaper.connect(env);
+      } else {
+        flt.connect(env);
+      }
       env.connect(panner);
       panner.connect(dest);
 
@@ -794,6 +851,7 @@ class HansElectronicEngine {
         osc1.disconnect();
         osc2.disconnect();
         flt.disconnect();
+        shaper?.disconnect();
         env.disconnect();
         panner.disconnect();
       };
@@ -913,7 +971,11 @@ class HansElectronicEngine {
       return;
     }
     if (ev.layer === "fx") {
-      this.triggerSweep(ev, time);
+      if (ev.synthVoice === "fm-bell") {
+        this.triggerFmBell(ev, time);
+      } else {
+        this.triggerSweep(ev, time);
+      }
       return;
     }
 

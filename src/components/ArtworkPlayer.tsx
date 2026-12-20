@@ -54,6 +54,10 @@ const VIBE_LABELS: Record<HansContextProfile["vibe"], string> = {
   joyful: "Solare",
   mystical: "Mistica",
   turbulent: "Turbolenta",
+  dreamy: "Onirica",
+  somber: "Cupa",
+  euphoric: "Euforica",
+  nostalgic: "Nostalgica",
   balanced: "Equilibrata",
 };
 
@@ -174,7 +178,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
           createDefaultMixState(
             extracted.suggestedBpm,
             extracted.layerProfile,
-            extracted.energyScore
+            extracted.energyScore,
+            hansContext
           )
         );
       }
@@ -211,7 +216,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
           createDefaultMixState(
             extracted.suggestedBpm,
             extracted.layerProfile,
-            extracted.energyScore
+            extracted.energyScore,
+            hansContext
           )
         );
       }
@@ -281,7 +287,8 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
       createDefaultMixState(
         grid.suggestedBpm,
         grid.layerProfile,
-        grid.energyScore
+        grid.energyScore,
+        hansContext
       )
     );
   };

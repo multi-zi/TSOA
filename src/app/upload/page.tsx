@@ -5,21 +5,12 @@ import Link from "next/link";
 import { Upload, ArrowLeft } from "lucide-react";
 import { ArtworkPlayer } from "@/components/ArtworkPlayer";
 import type { ArtworkSummary } from "@/types/artwork";
-
-const STORAGE_KEY = "tsoa_uploaded_artwork";
+import {
+  getUploadedArtwork,
+  prepareUploadedArtwork,
+} from "@/lib/uploadStore";
 
 const subscribeNoop = () => () => {};
-
-function readStoredArtwork(): ArtworkSummary | null {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ArtworkSummary;
-    return parsed && parsed.imageUrl ? parsed : null;
-  } catch {
-    return null;
-  }
-}
 
 export default function UploadArtworkPage() {
   const isClient = useSyncExternalStore(
@@ -29,34 +20,14 @@ export default function UploadArtworkPage() {
   );
   const [uploadedArtwork, setUploadedArtwork] = useState<ArtworkSummary | null>(null);
 
-  const artwork = uploadedArtwork ?? (isClient ? readStoredArtwork() : null);
+  const artwork = uploadedArtwork ?? (isClient ? getUploadedArtwork() : null);
 
-  const handleFile = (file: File | undefined) => {
-    if (!file || !file.type.startsWith("image/")) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : "";
-      if (!dataUrl) return;
-      const next: ArtworkSummary = {
-        id: `upload:${Date.now()}`,
-        source: "upload",
-        sourceId: String(Date.now()),
-        title: file.name.replace(/\.[^.]+$/, "") || "Opera Personale",
-        artist: "Caricamento Locale",
-        date: new Date().getFullYear().toString(),
-        museum: "Collezione Personale",
-        imageUrl: dataUrl,
-        thumbnailUrl: dataUrl,
-        aspectRatio: 1,
-      };
-      try {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore quota errors
-      }
+  const handleFile = async (file: File | undefined) => {
+    if (!file) return;
+    const next = await prepareUploadedArtwork(file);
+    if (next) {
       setUploadedArtwork(next);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   if (!isClient) {
@@ -84,7 +55,7 @@ export default function UploadArtworkPage() {
             type="file"
             accept="image/*"
             className="hidden"
-            onChange={(e) => handleFile(e.target.files?.[0])}
+            onChange={(e) => void handleFile(e.target.files?.[0])}
           />
         </label>
 

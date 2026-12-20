@@ -43,11 +43,15 @@ export type HansVibe =
   | "joyful"
   | "mystical"
   | "turbulent"
+  | "dreamy"
+  | "somber"
+  | "euphoric"
+  | "nostalgic"
   | "balanced";
 
 export interface HansContextProfile {
   vibe: HansVibe;
-  warmthBias: number; // -1 (cold) to +1 (warm)
+  warmthBias: number; // -1.5 (very cold/dark) to +1.5 (very warm/radiant)
   tensionBias: number; // 0 (calm) to 1 (tense/dramatic)
   summary: string;
   source: "gemini-search" | "gemini-vision" | "visual-fallback";

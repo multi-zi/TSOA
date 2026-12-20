@@ -8,6 +8,10 @@ const VALID_VIBES = new Set<HansVibe>([
   "joyful",
   "mystical",
   "turbulent",
+  "dreamy",
+  "somber",
+  "euphoric",
+  "nostalgic",
   "balanced",
 ]);
 
@@ -41,7 +45,7 @@ function parseGeminiJson(
       parsed.vibe && VALID_VIBES.has(parsed.vibe) ? parsed.vibe : "balanced";
     const warmthBias =
       typeof parsed.warmthBias === "number"
-        ? Math.max(-1, Math.min(1, parsed.warmthBias))
+        ? Math.max(-1.5, Math.min(1.5, parsed.warmthBias))
         : 0;
     const tensionBias =
       typeof parsed.tensionBias === "number"
@@ -127,16 +131,16 @@ export async function POST(request: NextRequest) {
       ? `Analizza questa immagine artistica per estrarre esclusivamente l'atmosfera emotiva (vibe), NON suggerire generi musicali.
 Rispondi SOLO con un oggetto JSON valido:
 {
-  "vibe": "serene" | "melancholic" | "dramatic" | "joyful" | "mystical" | "turbulent" | "balanced",
-  "warmthBias": numero tra -1 (freddo) e 1 (caldo),
+  "vibe": "serene" | "melancholic" | "dramatic" | "joyful" | "mystical" | "turbulent" | "dreamy" | "somber" | "euphoric" | "nostalgic" | "balanced",
+  "warmthBias": numero tra -1.5 (molto freddo/glaciale) e 1.5 (molto caldo/solare),
   "tensionBias": numero tra 0 (calmo) e 1 (teso/drammatico),
   "summary": "1 frase breve in italiano sull'atmosfera emotiva dell'immagine"
 }`
       : `Analizza il significato storico ed emotivo del dipinto "${body.title ?? ""}" di "${body.artist ?? ""}" (${body.date ?? ""}).
 Non indicare generi musicali. Restituisci SOLO un oggetto JSON valido:
 {
-  "vibe": "serene" | "melancholic" | "dramatic" | "joyful" | "mystical" | "turbulent" | "balanced",
-  "warmthBias": numero tra -1 (freddo/cupo) e 1 (caldo/solare),
+  "vibe": "serene" | "melancholic" | "dramatic" | "joyful" | "mystical" | "turbulent" | "dreamy" | "somber" | "euphoric" | "nostalgic" | "balanced",
+  "warmthBias": numero tra -1.5 (molto freddo/cupo) e 1.5 (molto caldo/radioso),
   "tensionBias": numero tra 0 (sereno) e 1 (teso/drammatico/vorticoso),
   "summary": "1 frase breve in italiano sul significato/atmosfera emotiva dell'opera"
 }`;

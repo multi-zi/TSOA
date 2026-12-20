@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search, Shuffle, X, Loader2, Upload } from "lucide-react";
 import { ArtworkSummary } from "@/types/artwork";
+import { prepareUploadedArtwork } from "@/lib/uploadStore";
 
 export function MasonryGallery() {
   const router = useRouter();
@@ -159,33 +160,14 @@ export function MasonryGallery() {
             type="file"
             accept="image/*"
             className="hidden"
-            onChange={(e) => {
+            onChange={async (e) => {
               const file = e.target.files?.[0];
-              if (!file || !file.type.startsWith("image/")) return;
-              const reader = new FileReader();
-              reader.onload = () => {
-                const dataUrl = typeof reader.result === "string" ? reader.result : "";
-                if (!dataUrl) return;
-                const uploaded: ArtworkSummary = {
-                  id: `upload:${Date.now()}`,
-                  source: "upload",
-                  sourceId: String(Date.now()),
-                  title: file.name.replace(/\.[^.]+$/, "") || "Opera Personale",
-                  artist: "Caricamento Locale",
-                  date: new Date().getFullYear().toString(),
-                  museum: "Collezione Personale",
-                  imageUrl: dataUrl,
-                  thumbnailUrl: dataUrl,
-                  aspectRatio: 1,
-                };
-                try {
-                  sessionStorage.setItem("tsoa_uploaded_artwork", JSON.stringify(uploaded));
-                } catch {
-                  // ignore quota errors
-                }
+              e.target.value = "";
+              if (!file) return;
+              const uploaded = await prepareUploadedArtwork(file);
+              if (uploaded) {
                 router.push("/upload");
-              };
-              reader.readAsDataURL(file);
+              }
             }}
           />
 

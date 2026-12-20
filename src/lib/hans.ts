@@ -1,5 +1,6 @@
 import {
   HansContextProfile,
+  HansVibe,
   HslRange,
   LayerId,
   MixState,
@@ -87,6 +88,7 @@ export interface HansStepEvent {
   accent?: boolean;
   slide?: boolean; // 303 acid slide
   isDubChord?: boolean;
+  synthVoice?: "juno-arp" | "dub-chord" | "fm-bell" | "acid-lead";
   drumParts?: DrumParts;
   sweepKind?: "riser" | "downlifter" | "air";
 }
@@ -140,6 +142,8 @@ export interface PixelGrid {
   warmthRatio: number;
   edgeDensity: number;
   energyScore: number; // Continuous drive axis: 0 (Lounge/Dub) .. 1 (Acid/Hard-Techno)
+  vibe: HansVibe;
+  warmthBias: number; // -1.5 .. +1.5
   layerProfile: Record<LayerId, LayerBandSummary>;
   waveformCols: WaveformColumnStats[];
   suggestedScale: Exclude<MusicalScale, "auto">;
@@ -223,7 +227,8 @@ export function resolveLayerForPixel(px: HslPixel, mix: MixState): LayerId {
 export function createDefaultMixState(
   suggestedBpm = 118,
   layerProfile?: Record<LayerId, LayerBandSummary>,
-  energyScore = 0.5
+  energyScore = 0.5,
+  hansContext?: HansContextProfile | null
 ): MixState {
   const scaleCov = (id: LayerId, minG: number, maxG: number): number => {
     if (!layerProfile) return Number(((minG + maxG) * 0.5).toFixed(2));
@@ -231,13 +236,37 @@ export function createDefaultMixState(
     return Number(Math.min(maxG, Math.max(minG, minG + Math.sqrt(cov) * (maxG - minG) * 1.4)).toFixed(2));
   };
 
+  const vibe = hansContext?.vibe ?? "balanced";
+  const wBias = hansContext?.warmthBias ?? 0;
+  const isSpaciousVibe =
+    vibe === "dreamy" || vibe === "mystical" || vibe === "serene" || vibe === "nostalgic";
+  const isDarkVibe = vibe === "somber" || vibe === "melancholic" || vibe === "dramatic";
+  const isBrightVibe = vibe === "euphoric" || vibe === "joyful";
+
+  const reverb = Math.min(
+    0.85,
+    Math.max(0.18, 0.42 - energyScore * 0.14 + (isSpaciousVibe ? 0.22 : 0) - (vibe === "turbulent" ? 0.08 : 0))
+  );
+  const delay = Math.min(
+    0.68,
+    Math.max(0.18, 0.36 + (1 - energyScore) * 0.14 + (vibe === "dreamy" || vibe === "nostalgic" ? 0.16 : 0))
+  );
+  const padLpf = Math.round(
+    Math.max(1200, Math.min(3800, 2200 + wBias * 450 + (isBrightVibe ? 500 : isDarkVibe ? -550 : 0)))
+  );
+  const leadLpf = Math.round(
+    Math.max(3600, Math.min(12500, 8200 + wBias * 1200 + (isBrightVibe ? 1800 : isDarkVibe ? -2200 : 0)))
+  );
+
   return {
     bpm: suggestedBpm,
     scale: "auto",
     transpose: 0,
-    reverb: Number((0.42 - energyScore * 0.14).toFixed(2)),
-    delay: Number((0.36 + (1 - energyScore) * 0.14).toFixed(2)),
-    sidechainDepth: Number((0.38 + energyScore * 0.44).toFixed(2)),
+    reverb: Number(reverb.toFixed(2)),
+    delay: Number(delay.toFixed(2)),
+    sidechainDepth: Number(
+      Math.min(0.95, Math.max(0.18, 0.38 + energyScore * 0.44 + (vibe === "turbulent" || vibe === "dramatic" ? 0.12 : isSpaciousVibe ? -0.12 : 0))).toFixed(2)
+    ),
     drumMode: "drumpad",
     channels: {
       pad: {
@@ -245,12 +274,11 @@ export function createDefaultMixState(
         label: "Atmosfera / Pad",
         subtitle: "HPF 300Hz · Colla armonica",
         color: "#fbbf24",
-        // Deliberately tucked underneath so it NEVER covers bass, drums, or arp!
-        gain: scaleCov("pad", 0.24, 0.42),
+        gain: scaleCov("pad", 0.24, isSpaciousVibe ? 0.48 : 0.4),
         pan: 0,
         mute: false,
         solo: false,
-        filterFreq: 2400,
+        filterFreq: padLpf,
         hsl: { ...DEFAULT_LAYER_HSL.pad },
       },
       bass: {
@@ -258,11 +286,11 @@ export function createDefaultMixState(
         label: "Synth Bass",
         subtitle: "Sub / Rolling Moog / 303 Acid",
         color: "#60a5fa",
-        gain: scaleCov("bass", 0.72, 0.94),
+        gain: scaleCov("bass", isDarkVibe ? 0.8 : 0.72, 0.96),
         pan: 0,
         mute: false,
         solo: false,
-        filterFreq: 2200,
+        filterFreq: isDarkVibe ? 1600 : 2300,
         hsl: { ...DEFAULT_LAYER_HSL.bass },
       },
       lead: {
@@ -270,11 +298,11 @@ export function createDefaultMixState(
         label: "Arp / Dub Chords",
         subtitle: "Juno Pluck & Tape Echo",
         color: "#fb7185",
-        gain: scaleCov("lead", 0.68, 0.9),
+        gain: scaleCov("lead", 0.68, 0.92),
         pan: 0.06,
         mute: false,
         solo: false,
-        filterFreq: 8500,
+        filterFreq: leadLpf,
         hsl: { ...DEFAULT_LAYER_HSL.lead },
       },
       drums: {
@@ -282,7 +310,7 @@ export function createDefaultMixState(
         label: "Drum Machine",
         subtitle: "808 / 909 / Techno Rumble",
         color: "#f8fafc",
-        gain: scaleCov("drums", 0.64, 0.8),
+        gain: scaleCov("drums", isSpaciousVibe ? 0.56 : 0.64, isSpaciousVibe ? 0.72 : 0.82),
         pan: 0,
         mute: false,
         solo: false,
@@ -294,11 +322,11 @@ export function createDefaultMixState(
         label: "Sweeps & Air",
         subtitle: "Risers, Drops & Shimmer",
         color: "#38bdf8",
-        gain: scaleCov("fx", 0.44, 0.68),
+        gain: scaleCov("fx", isSpaciousVibe || isBrightVibe ? 0.54 : 0.44, 0.74),
         pan: -0.06,
         mute: false,
         solo: false,
-        filterFreq: 7200,
+        filterFreq: 7600,
         hsl: { ...DEFAULT_LAYER_HSL.fx },
       },
     },
@@ -428,35 +456,69 @@ export function extractImageGrid(
   const blackRatio = blackCount / (cols * rows);
   const rawWarmth =
     warmWeight + coolWeight > 0 ? warmWeight / (warmWeight + coolWeight) : 0.5;
-  const warmthRatio = Math.min(
-    1,
-    Math.max(0, rawWarmth + (hansContext?.warmthBias ?? 0) * 0.16)
-  );
+  const warmthBias = hansContext?.warmthBias ?? 0; // -1.5 .. +1.5
+  const warmthRatio = Math.min(1, Math.max(0, rawWarmth + warmthBias * 0.28));
 
-  // Continuous electronic drive (0 = Lounge/Dub Downtempo -> 0.5 = Deep/Melodic Techno -> 1 = Acid/Hard-Techno)
-  const tensionMod = (hansContext?.tensionBias ?? 0.35) * 0.2;
+  const vibe: HansVibe = hansContext?.vibe ?? "balanced";
+  const vibeEnergyDelta: Record<HansVibe, number> = {
+    serene: -0.18,
+    dreamy: -0.15,
+    mystical: -0.12,
+    nostalgic: -0.08,
+    melancholic: -0.06,
+    somber: -0.04,
+    balanced: 0,
+    joyful: 0.08,
+    dramatic: 0.14,
+    euphoric: 0.18,
+    turbulent: 0.22,
+  };
+
+  // Continuous electronic drive shaped by visual energy + strong HANS Vibe & Tension influence
+  const tensionMod = (hansContext?.tensionBias ?? 0.35) * 0.34;
   const energyScore = Math.min(
     1,
     Math.max(
       0,
-      edgeDensity * 0.4 + dynamicSpread * 0.25 + normSat * 0.22 + (1 - blackRatio * 0.4) * 0.05 + tensionMod
+      edgeDensity * 0.34 +
+        dynamicSpread * 0.2 +
+        normSat * 0.18 +
+        tensionMod +
+        vibeEnergyDelta[vibe]
     )
   );
 
-  // Scale & electronic mood
+  // Scale & electronic mood strongly guided by Vibe + expanded warmthRatio
   let suggestedScale: Exclude<MusicalScale, "auto"> = "dorian";
   let electronicMood = "Melodic Electronica";
-  if (energyScore < 0.34) {
+  if (vibe === "dreamy" || vibe === "mystical") {
+    suggestedScale = warmthRatio >= 0.48 ? "lydian" : "pentatonic";
+    electronicMood = vibe === "dreamy" ? "Onirica & Dub" : "Mistica & Ipnotica";
+  } else if (vibe === "serene") {
+    suggestedScale = warmthRatio >= 0.45 ? "lydian" : "pentatonic";
+    electronicMood = "Lounge & Serena";
+  } else if (vibe === "euphoric" || vibe === "joyful") {
+    suggestedScale = warmthRatio >= 0.4 ? "lydian" : "major";
+    electronicMood = vibe === "euphoric" ? "Euforica & Radiosa" : "Solare & Luminosa";
+  } else if (vibe === "somber" || vibe === "turbulent" || vibe === "dramatic") {
+    suggestedScale = warmthRatio < 0.45 || vibe === "somber" ? "phrygian" : "minor";
+    electronicMood =
+      vibe === "turbulent"
+        ? "Turbolenta & Acid"
+        : vibe === "somber"
+        ? "Cupa & Profonda"
+        : "Drammatica & Techno";
+  } else if (vibe === "melancholic" || vibe === "nostalgic") {
+    suggestedScale = warmthRatio >= 0.55 ? "dorian" : "minor";
+    electronicMood = vibe === "nostalgic" ? "Nostalgica & Calda" : "Malinconica & Deep";
+  } else if (energyScore < 0.34) {
     suggestedScale = warmthRatio >= 0.48 ? "lydian" : "pentatonic";
     electronicMood = "Lounge / Dub Electronica";
   } else if (energyScore < 0.66) {
     suggestedScale = warmthRatio >= 0.52 ? "major" : "dorian";
     electronicMood = warmthRatio >= 0.52 ? "Organic Deep House" : "Melodic Techno";
   } else {
-    suggestedScale =
-      hansContext?.vibe === "dramatic" || hansContext?.vibe === "turbulent" || warmthRatio < 0.45
-        ? "phrygian"
-        : "minor";
+    suggestedScale = warmthRatio < 0.45 ? "phrygian" : "minor";
     electronicMood = energyScore > 0.8 ? "Acid / Hard-Techno" : "Driving Techno";
   }
 
@@ -494,6 +556,8 @@ export function extractImageGrid(
     warmthRatio,
     edgeDensity,
     energyScore,
+    vibe,
+    warmthBias,
     layerProfile,
     waveformCols,
     suggestedScale,
@@ -626,6 +690,79 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
   const smoothMid = smoothCurve(grid.waveformCols.map((w) => w.midIreEnergy), 5);
   const smoothSpread = smoothCurve(grid.waveformCols.map((w) => w.ireSpread), 5);
 
+  // Per-column Macro-Color presence curves (Red/Warm, Yellow/Gold, Green, Blue/Cyan/Violet)
+  const rawRed = new Array<number>(grid.cols).fill(0);
+  const rawYellow = new Array<number>(grid.cols).fill(0);
+  const rawGreen = new Array<number>(grid.cols).fill(0);
+  const rawBlue = new Array<number>(grid.cols).fill(0);
+  const colColorY: Array<{
+    redY: number | null;
+    yellowY: number | null;
+    greenY: number | null;
+    blueY: number | null;
+  }> = new Array(grid.cols);
+
+  for (let x = 0; x < grid.cols; x++) {
+    let rCnt = 0;
+    let yCnt = 0;
+    let gCnt = 0;
+    let bCnt = 0;
+    let rBest = -1;
+    let yBest = -1;
+    let gBest = -1;
+    let bBest = -1;
+    let redY: number | null = null;
+    let yellowY: number | null = null;
+    let greenY: number | null = null;
+    let blueY: number | null = null;
+
+    for (let y = 0; y < grid.rows; y++) {
+      const px = grid.pixels[y * grid.cols + x];
+      const cls = classifyPixelPigment(px.r, px.g, px.b);
+      if (cls.chroma < 0.022) continue;
+      const yNorm = y / Math.max(1, grid.rows - 1);
+      const w = px.s * 0.7 + px.l * 0.3;
+      const h = px.h;
+
+      if (h >= 320 || h < 38) {
+        rCnt++;
+        if (w > rBest) {
+          rBest = w;
+          redY = yNorm;
+        }
+      } else if (h >= 38 && h < 82) {
+        yCnt++;
+        if (w > yBest) {
+          yBest = w;
+          yellowY = yNorm;
+        }
+      } else if (h >= 82 && h < 172) {
+        gCnt++;
+        if (w > gBest) {
+          gBest = w;
+          greenY = yNorm;
+        }
+      } else {
+        bCnt++;
+        if (w > bBest) {
+          bBest = w;
+          blueY = yNorm;
+        }
+      }
+    }
+
+    rawRed[x] = rCnt / grid.rows;
+    rawYellow[x] = yCnt / grid.rows;
+    rawGreen[x] = gCnt / grid.rows;
+    rawBlue[x] = bCnt / grid.rows;
+    colColorY[x] = { redY, yellowY, greenY, blueY };
+  }
+
+  const smoothRed = smoothCurve(rawRed, 4);
+  const smoothYellow = smoothCurve(rawYellow, 4);
+  const smoothGreen = smoothCurve(rawGreen, 4);
+  const smoothBlue = smoothCurve(rawBlue, 4);
+
   const stepsPerBar = 16;
   const totalSteps = grid.totalBars * stepsPerBar;
   const stepDurationSec = 60 / mix.bpm / 4;
@@ -683,13 +820,41 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const laneHigh = smoothHigh[colX] ?? wf.highIreEnergy;
       const laneSpread = smoothSpread[colX] ?? wf.ireSpread;
 
+      const cRed = smoothRed[colX] ?? 0;
+      const cYellow = smoothYellow[colX] ?? 0;
+      const cGreen = smoothGreen[colX] ?? 0;
+      const cBlue = smoothBlue[colX] ?? 0;
+      const colorY = colColorY[colX];
+
+      // Reds boost drive & saturation; Yellows & positive warmthBias brighten filter opening
+      const vibeDriveShift =
+        grid.vibe === "turbulent" || grid.vibe === "dramatic"
+          ? 0.12
+          : grid.vibe === "serene" || grid.vibe === "dreamy"
+          ? -0.12
+          : 0;
       const localDrive = Math.min(
         1,
-        Math.max(0, grid.energyScore * 0.65 + laneSpread * 0.25 + wf.transient * 0.25)
+        Math.max(
+          0,
+          grid.energyScore * 0.58 +
+            laneSpread * 0.22 +
+            wf.transient * 0.22 +
+            cRed * 0.26 +
+            vibeDriveShift
+        )
       );
       const arpFilterOpen = Math.min(
         1,
-        Math.max(0.08, laneHigh * 0.75 + laneMid * 0.35 + (isChapterEnd ? (s / 16) * 0.35 : 0))
+        Math.max(
+          0.08,
+          laneHigh * 0.55 +
+            laneMid * 0.25 +
+            cYellow * 0.42 +
+            cGreen * 0.18 +
+            grid.warmthBias * 0.14 +
+            (isChapterEnd ? (s / 16) * 0.3 : 0)
+        )
       );
       const drumIntensity = Math.min(
         1,
@@ -816,74 +981,134 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         }
       }
 
-      // 3. ARP / DUB CHORDS (Hypnotic Juno Pluck Arpeggio at mid/high drive; Dub Techno Stabs at low drive!)
+      // 3. MACRO-COLOR ELECTRONIC SYNTHS (Blue -> Dub Chords, Green -> Juno Rolling Arp, Yellow -> FM Bell Sparkles, Red -> Acid Lead)
       if (!isDropOut) {
-        if (localDrive < 0.38) {
-          // Lush Dub Techno / Lounge Chord Stabs echoing into stereo dotted-8th delay!
-          const stabStep = s === 3 || (s === 10 && (laneHigh > 0.14 || b % 2 === 1));
-          if (stabStep) {
-            const dubNotes = [
-              midiToNote(60 + barRoot),
-              midiToNote(60 + thirdSemi + (thirdSemi < barRoot ? 12 : 0)),
-              midiToNote(60 + fifthSemi + (fifthSemi < barRoot ? 12 : 0)),
-              midiToNote(60 + seventhSemi + (seventhSemi < barRoot ? 12 : 0)),
-            ];
-            const vel = Math.min(0.84, 0.45 + arpFilterOpen * 0.38);
-            events.push({
-              layer: "lead",
-              notes: dubNotes,
-              velocity: vel,
-              durationSec: stepDurationSec * 1.4,
-              cutoff: Math.round(650 + arpFilterOpen * 3200),
-              resonance: 2.2,
-              panOffset: s === 3 ? -0.25 : 0.25,
-              drive: localDrive,
-              arpOpen: arpFilterOpen,
-              isDubChord: true,
-            });
+        // 3a. BLUES / CYANS / VIOLETS -> Lush Dub Techno Chord Stabs into Ping-Pong Tape Delay
+        const wantDub = cBlue >= 0.08 || (localDrive < 0.38 && cGreen < 0.1 && cYellow < 0.1);
+        if (wantDub && (s === 3 || (s === 10 && (cBlue >= 0.16 || b % 2 === 1)))) {
+          const dubNotes = [
+            midiToNote(60 + barRoot),
+            midiToNote(60 + thirdSemi + (thirdSemi < barRoot ? 12 : 0)),
+            midiToNote(60 + fifthSemi + (fifthSemi < barRoot ? 12 : 0)),
+            midiToNote(60 + seventhSemi + (seventhSemi < barRoot ? 12 : 0)),
+          ];
+          const vel = Math.min(0.84, 0.38 + cBlue * 0.45 + arpFilterOpen * 0.22);
+          events.push({
+            layer: "lead",
+            notes: dubNotes,
+            velocity: vel,
+            durationSec: stepDurationSec * 1.4,
+            cutoff: Math.round(620 + arpFilterOpen * 3000),
+            resonance: 2.2,
+            panOffset: s === 3 ? -0.28 : 0.28,
+            drive: localDrive,
+            arpOpen: arpFilterOpen,
+            isDubChord: true,
+            synthVoice: "dub-chord",
+          });
+          activePoints.push({
+            channel: "lead",
+            label: "Blu · Dub Chords",
+            yNorm: colorY?.blueY ?? bestLeadY,
+            color: "#38bdf8",
+            intensity: vel,
+          });
+        }
+
+        // 3b. GREENS -> Hypnotic Polyrhythmic Juno/Acid Arpeggio
+        const wantGreenArp = cGreen >= 0.06 || (localDrive >= 0.38 && cBlue < 0.25 && cYellow < 0.25);
+        const greenArpHit =
+          wantGreenArp &&
+          (localDrive > 0.62
+            ? s % 2 === 0 || (cGreen > 0.18 && s % 4 === 3)
+            : s % 2 === 0 && (s !== 14 || arpFilterOpen > 0.45));
+        if (greenArpHit) {
+          const arpIdx = (Math.floor(globalStep / 2) + chapter.arpSeed) % arpCycleLen;
+          const octaveBoost = arpFilterOpen > 0.68 && s % 8 === 6 ? 12 : 0;
+          const noteMidi = Math.min(86, arpPalette[arpIdx % arpPalette.length] + octaveBoost);
+          const vel = Math.min(
+            0.86,
+            0.34 + cGreen * 0.42 + arpFilterOpen * 0.28 + (s % 4 === 0 ? 0.08 : 0)
+          );
+          events.push({
+            layer: "lead",
+            note: midiToNote(noteMidi),
+            velocity: vel,
+            durationSec: stepDurationSec * (localDrive > 0.7 ? 1.1 : 1.55),
+            cutoff: Math.round(540 + arpFilterOpen * 5800),
+            resonance: 2.2 + cGreen * 3.0 + localDrive * 2.0,
+            panOffset: ((arpIdx % 3) - 1) * 0.32,
+            drive: localDrive,
+            arpOpen: arpFilterOpen,
+            synthVoice: "juno-arp",
+          });
+          if (s % 4 === 0) {
             activePoints.push({
               channel: "lead",
-              label: mix.channels.lead.label,
-              yNorm: bestLeadY,
-              color: mix.channels.lead.color,
+              label: "Verdi · Juno Arp",
+              yNorm: colorY?.greenY ?? bestLeadY,
+              color: "#4ade80",
               intensity: vel,
             });
           }
-        } else {
-          // Hypnotic Polyrhythmic Electronic Arpeggio (filter sweeps open along the painting!)
-          const arpHit =
-            localDrive > 0.65
-              ? s % 2 === 0 || (arpFilterOpen > 0.55 && s % 4 === 3)
-              : s % 2 === 0 && (s !== 14 || arpFilterOpen > 0.45);
-          if (arpHit) {
-            const arpIdx = (Math.floor(globalStep / 2) + chapter.arpSeed) % arpCycleLen;
-            const octaveBoost = arpFilterOpen > 0.68 && s % 8 === 6 ? 12 : 0;
-            const noteMidi = Math.min(88, arpPalette[arpIdx % arpPalette.length] + octaveBoost);
-            const vel = Math.min(
-              0.88,
-              0.38 + arpFilterOpen * 0.42 + (s % 4 === 0 ? 0.1 : 0)
-            );
-            events.push({
-              layer: "lead",
-              note: midiToNote(noteMidi),
-              velocity: vel,
-              durationSec: stepDurationSec * (localDrive > 0.7 ? 1.15 : 1.65),
-              cutoff: Math.round(520 + arpFilterOpen * 6400),
-              resonance: 2.0 + localDrive * 2.5,
-              panOffset: ((arpIdx % 3) - 1) * 0.32,
-              drive: localDrive,
-              arpOpen: arpFilterOpen,
-            });
-            if (s % 4 === 0) {
-              activePoints.push({
-                channel: "lead",
-                label: mix.channels.lead.label,
-                yNorm: bestLeadY,
-                color: mix.channels.lead.color,
-                intensity: vel,
-              });
-            }
-          }
+        }
+
+        // 3c. YELLOWS / GOLDS / OCHRES -> Crystalline FM Bell / Shimmer Plucks (high octave sparkles!)
+        const yellowHit =
+          cYellow >= 0.06 &&
+          (s === 0 || s === 6 || s === 11 || (cYellow >= 0.2 && s === 14));
+        if (yellowHit) {
+          const bellIdx = (Math.floor(globalStep / 3) + chapter.arpSeed) % arpPalette.length;
+          const bellMidi = Math.min(92, arpPalette[bellIdx] + 12);
+          const vel = Math.min(0.84, 0.34 + cYellow * 0.52 + laneHigh * 0.24);
+          events.push({
+            layer: "fx",
+            note: midiToNote(bellMidi),
+            velocity: vel,
+            durationSec: stepDurationSec * 2.6,
+            cutoff: Math.round(2400 + arpFilterOpen * 6500),
+            resonance: 1.6,
+            panOffset: s % 2 === 0 ? 0.35 : -0.35,
+            drive: localDrive,
+            arpOpen: arpFilterOpen,
+            synthVoice: "fm-bell",
+          });
+          activePoints.push({
+            channel: "fx",
+            label: "Gialli · FM Bell",
+            yNorm: colorY?.yellowY ?? bestLeadY,
+            color: "#facc15",
+            intensity: vel,
+          });
+        }
+
+        // 3d. REDS / ORANGES / MAGENTAS -> Warm Saturated Analog Lead / Acid Stab
+        const redHit =
+          cRed >= 0.08 &&
+          (s === 2 || s === 8 || (cRed >= 0.22 && s === 12));
+        if (redHit) {
+          const redMidi = arpPalette[(b + Math.floor(s / 4)) % 3];
+          const vel = Math.min(0.86, 0.36 + cRed * 0.48 + localDrive * 0.22);
+          events.push({
+            layer: "lead",
+            note: midiToNote(redMidi),
+            velocity: vel,
+            durationSec: stepDurationSec * 2.2,
+            cutoff: Math.round(900 + cRed * 3800 + arpFilterOpen * 2200),
+            resonance: 3.4 + cRed * 3.5,
+            panOffset: s === 2 ? -0.18 : 0.18,
+            drive: Math.min(1, localDrive + cRed * 0.35),
+            arpOpen: arpFilterOpen,
+            accent: true,
+            synthVoice: "acid-lead",
+          });
+          activePoints.push({
+            channel: "lead",
+            label: "Rossi · Acid Lead",
+            yNorm: colorY?.redY ?? bestLeadY,
+            color: "#f87171",
+            intensity: vel,
+          });
         }
       }
 
