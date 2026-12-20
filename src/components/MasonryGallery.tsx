@@ -1,22 +1,41 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, Shuffle, X, Loader2, Upload } from "lucide-react";
+import {
+  Search,
+  X,
+  Loader2,
+  Upload,
+  Play,
+  ArrowUp,
+  Music2,
+} from "lucide-react";
 import { ArtworkSummary } from "@/types/artwork";
 import { prepareUploadedArtwork } from "@/lib/uploadStore";
+
+const FILTER_TABS = [
+  { id: "all", label: "Tutti", query: "" },
+  { id: "impressionism", label: "Impressionismo", query: "Monet" },
+  { id: "vangogh", label: "Van Gogh", query: "Van Gogh" },
+  { id: "modern", label: "Moderno", query: "Kandinsky" },
+  { id: "night", label: "Notturni", query: "Night" },
+] as const;
 
 export function MasonryGallery() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [artworks, setArtworks] = useState<ArtworkSummary[]>([]);
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
+  const [activeFilter, setActiveFilter] = useState<string>("all");
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingMoreRef = useRef(false);
@@ -34,7 +53,7 @@ export function MasonryGallery() {
       const data = await res.json();
       const list = Array.isArray(data.artworks) ? data.artworks : [];
       setArtworks(list);
-      setHasMore(list.length > 0);
+      setHasMore(Boolean(searchQuery.trim()) && list.length > 0);
     } catch {
       setArtworks([]);
       setHasMore(false);
@@ -44,14 +63,12 @@ export function MasonryGallery() {
   }, []);
 
   const loadMore = useCallback(async () => {
-    if (loadingMoreRef.current || !hasMore || loading) return;
+    if (loadingMoreRef.current || !hasMore || loading || !activeQuery.trim()) return;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     const nextPage = page + 1;
     try {
-      const url = activeQuery.trim()
-        ? `/api/artworks?q=${encodeURIComponent(activeQuery.trim())}&page=${nextPage}`
-        : `/api/artworks?page=${nextPage}`;
+      const url = `/api/artworks?q=${encodeURIComponent(activeQuery.trim())}&page=${nextPage}`;
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) throw new Error("Failed to load more");
       const data = await res.json();
@@ -84,7 +101,7 @@ export function MasonryGallery() {
         if (active) {
           const list = Array.isArray(data.artworks) ? data.artworks : [];
           setArtworks(list);
-          setHasMore(list.length > 0);
+          setHasMore(false);
         }
       })
       .catch(() => {
@@ -98,241 +115,329 @@ export function MasonryGallery() {
     };
   }, []);
 
-  // Infinite scroll IntersectionObserver
   useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el) return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]?.isIntersecting) {
           loadMore();
         }
       },
-      { rootMargin: "650px" }
+      { rootMargin: "600px" }
     );
-    observer.observe(el);
+    observer.observe(sentinel);
     return () => observer.disconnect();
   }, [loadMore]);
 
+  useEffect(() => {
+    const onScroll = () => setShowScrollTop(window.scrollY > 360);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
+    setActiveFilter("custom");
     setActiveQuery(query);
-    loadArtworks(query);
+    void loadArtworks(query);
+  };
+
+  const handleSelectFilter = (tab: (typeof FILTER_TABS)[number]) => {
+    setActiveFilter(tab.id);
+    setQuery(tab.query);
+    setActiveQuery(tab.query);
+    void loadArtworks(tab.query);
   };
 
   const handleClear = () => {
+    setActiveFilter("all");
     setQuery("");
     setActiveQuery("");
-    loadArtworks("");
+    void loadArtworks("");
   };
 
+  const heroImageUrl = useMemo(() => {
+    const first = artworks[0];
+    if (!first) return null;
+    return `/api/image-proxy?url=${encodeURIComponent(first.thumbnailUrl || first.imageUrl)}`;
+  }, [artworks]);
+
   return (
-    <div className="min-h-screen bg-white text-[#202124]">
-      {/* Google Arts & Culture inspired Header */}
-      <header className="sticky top-0 z-30 border-b border-[#e8eaed] bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1760px] flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-          <div className="flex items-center justify-between">
-            <Link
-              href="/"
-              onClick={handleClear}
-              className="flex items-baseline gap-2.5"
-            >
-              <span className="text-xl font-normal tracking-tight text-[#202124]">
-                TSOA
-              </span>
-              <span className="text-sm font-light text-[#5f6368]">
-                Art &amp; Synesthesia
-              </span>
-            </Link>
+    <div className="min-h-screen bg-[#131313] text-[#999999]">
+      {/* Hidden File Input for Local Upload */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          const uploaded = await prepareUploadedArtwork(file);
+          if (uploaded) {
+            router.push("/upload");
+          }
+        }}
+      />
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#202124] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-black sm:hidden cursor-pointer"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Carica
-            </button>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (!file) return;
-              const uploaded = await prepareUploadedArtwork(file);
-              if (uploaded) {
-                router.push("/upload");
-              }
-            }}
-          />
-
-          <form
-            onSubmit={handleSearch}
-            className="flex w-full items-center gap-2 sm:max-w-xl"
+      {/* Fixed Dark Header (#0B0B0B, Agatha style) */}
+      <header className="fixed inset-x-0 top-0 z-50 border-b border-white/[0.04] bg-[#0B0B0B] px-4 lg:px-[45px]">
+        <div className="flex h-[68px] items-center justify-between gap-4">
+          <Link
+            href="/"
+            onClick={handleClear}
+            className="flex items-baseline gap-3 text-white transition hover:opacity-85"
           >
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5f6368]" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cerca altri artisti o opere nei musei..."
-                className="w-full rounded-full bg-[#f1f3f4] py-2.5 pl-10 pr-9 text-sm text-[#202124] placeholder-[#5f6368] outline-none transition focus:bg-white focus:ring-2 focus:ring-[#1a73e8]/30 focus:shadow-sm"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={handleClear}
-                  aria-label="Cancella ricerca"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5f6368] hover:text-[#202124] cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
+            <span className="text-[18px] font-bold uppercase tracking-[4px] text-white">
+              TSOA
+            </span>
+            <span className="hidden text-[11px] font-light uppercase tracking-[2.5px] text-[#999999] sm:inline">
+              The Sound of Art
+            </span>
+          </Link>
+
+          <nav className="flex items-center gap-5 lg:gap-8">
             <button
               type="button"
               onClick={handleClear}
-              disabled={loading}
-              title="Torna alla Playlist Curata"
-              className="hidden items-center gap-1.5 rounded-full border border-[#dadce0] bg-white px-4 py-2.5 text-xs font-medium text-[#3c4043] transition hover:bg-[#f8f9fa] disabled:opacity-50 sm:inline-flex cursor-pointer"
+              className={`agatha-underline py-1 text-[13px] font-medium uppercase tracking-[1px] transition cursor-pointer ${
+                activeFilter === "all"
+                  ? "agatha-underline-active text-white"
+                  : "text-[#999999] hover:text-white"
+              }`}
             >
-              <Shuffle className="h-3.5 w-3.5" />
               Playlist
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Carica una tua immagine o opera"
-              className="hidden items-center gap-1.5 rounded-full bg-[#202124] px-4 py-2.5 text-xs font-medium text-white transition hover:bg-black sm:inline-flex cursor-pointer"
+              className="agatha-underline inline-flex items-center gap-1.5 py-1 text-[13px] font-medium uppercase tracking-[1px] text-[#CECECE] transition hover:text-white cursor-pointer"
             >
-              <Upload className="h-3.5 w-3.5" />
-              Carica immagine
+              <Upload className="h-3.5 w-3.5 text-[#987F28]" />
+              <span>Carica Opera</span>
             </button>
-          </form>
+          </nav>
         </div>
       </header>
 
-      {/* Main Gallery Masonry with larger tiles */}
-      <main className="mx-auto max-w-[1760px] px-4 py-6 sm:px-8 sm:py-8">
-        {activeQuery && !loading && (
-          <div className="mb-5 flex items-center justify-between border-b border-[#e8eaed] pb-3 text-sm text-[#5f6368]">
-            <span>
-              Risultati per{" "}
-              <strong className="font-medium text-[#202124]">
-                &ldquo;{activeQuery}&rdquo;
-              </strong>{" "}
-              ({artworks.length} opere)
-            </span>
-            <button
-              type="button"
-              onClick={handleClear}
-              className="text-xs font-medium text-[#1a73e8] hover:underline cursor-pointer"
-            >
-              Mostra tutte
-            </button>
-          </div>
+      {/* Atmospheric Full-Bleed Hero Header (Agatha Dark alter-heading) */}
+      <section className="relative overflow-hidden pt-[118px] pb-[150px] lg:pt-[150px] lg:pb-[195px]">
+        {heroImageUrl && (
+          <div
+            className="pointer-events-none absolute inset-0 bg-cover bg-[50%_44%] opacity-35 blur-[2px] scale-105"
+            style={{ backgroundImage: `url("${heroImageUrl}")` }}
+          />
         )}
-
-        {loading ? (
-          <div className="columns-1 gap-5 sm:columns-2 sm:gap-6 lg:columns-3 2xl:columns-4">
-            {Array.from({ length: 12 }).map((_, i) => (
-              <div
-                key={i}
-                className="mb-5 break-inside-avoid animate-pulse rounded-sm bg-[#f1f3f4] sm:mb-6"
-                style={{
-                  aspectRatio: i % 3 === 0 ? "0.75" : i % 2 === 0 ? "1.35" : "1",
-                }}
-              />
-            ))}
-          </div>
-        ) : artworks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-28 text-center">
-            <p className="text-sm text-[#5f6368]">
-              Nessuna opera trovata per questa ricerca.
-            </p>
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "linear-gradient(to bottom, rgba(0,0,0,0.62) 0%, #131313 100%)",
+          }}
+        />
+        <div className="relative z-[2] mx-auto max-w-4xl px-5 text-center">
+          <h1 className="text-[28px] font-thin uppercase leading-[1.2] tracking-[4px] text-[#DDDDDD] sm:text-[38px] sm:tracking-[6px]">
+            The Sound of Art
+          </h1>
+          <div className="mt-3 flex items-center justify-center gap-2 text-[12px] font-normal uppercase tracking-[1.5px] text-[#999999]">
             <button
               type="button"
               onClick={handleClear}
-              className="mt-4 rounded-full border border-[#dadce0] px-5 py-2 text-xs font-medium text-[#202124] hover:bg-[#f8f9fa] cursor-pointer"
+              className="transition hover:text-white cursor-pointer"
             >
-              Carica opere casuali
+              Home
             </button>
+            <span>/</span>
+            <span className="text-[#DCDCDC]">
+              {activeQuery ? `Ricerca: ${activeQuery}` : "Playlist Curata"}
+            </span>
           </div>
-        ) : (
-          <>
-            <div className="columns-1 gap-5 sm:columns-2 sm:gap-6 lg:columns-3 2xl:columns-4">
-              {artworks.map((art) => (
-                <ArtworkTile key={art.id} artwork={art} />
+        </div>
+      </section>
+
+      {/* Overlapping Main Content Section (-mt-[100px], rgba(0,0,0,0.4) wrap) */}
+      <main className="relative z-[2] -mt-[100px] px-3 pb-14 lg:px-[30px]">
+        <div className="mx-auto max-w-[1920px] rounded-[4px] bg-black/40 p-5 lg:p-[40px]">
+          {/* Top Filters & Search Bar */}
+          <div className="mb-[36px] flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+            <div>
+              <div className="mb-2 text-[11px] font-normal uppercase tracking-[1.5px] text-[#777777]">
+                Filters
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                {FILTER_TABS.map((tab) => {
+                  const isActive = activeFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => handleSelectFilter(tab)}
+                      className={`agatha-underline py-1 text-[13px] font-normal uppercase tracking-[1px] transition cursor-pointer ${
+                        isActive
+                          ? "agatha-underline-active text-white"
+                          : "text-[#999999] hover:text-white"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <form onSubmit={handleSearch} className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#999999]" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="CERCA NEI MUSEI..."
+                  className="w-full rounded-[30px] border-2 border-[rgba(167,167,167,0.2)] bg-black/50 py-1.5 pl-9 pr-8 text-[12px] uppercase tracking-[0.8px] text-[#E2E2E2] placeholder-[#777777] outline-none transition focus:border-white/40 focus:bg-black/80"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    aria-label="Cancella ricerca"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#999999] hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </form>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-[30px] border-2 border-[rgba(167,167,167,0.25)] bg-[rgba(154,154,154,0.12)] px-4 py-1.5 text-[12px] font-medium uppercase tracking-[1px] text-[#E2E2E2] transition hover:border-white/50 hover:bg-[rgba(179,179,179,0.2)] hover:text-white cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#987F28]" />
+                <span>Carica</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 5-Column Agatha Dark Masonry Grid */}
+          {loading ? (
+            <div className="columns-1 gap-[25px] sm:columns-2 lg:columns-3 xl:columns-4 2xl:columns-5">
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="mb-[25px] break-inside-avoid rounded-[4px] bg-white/[0.04] animate-pulse"
+                  style={{ height: `${210 + (idx % 4) * 55}px` }}
+                />
               ))}
             </div>
+          ) : artworks.length === 0 ? (
+            <div className="py-24 text-center">
+              <p className="text-[14px] uppercase tracking-[1.5px] text-[#999999]">
+                Nessuna opera trovata per questa ricerca.
+              </p>
+              <button
+                type="button"
+                onClick={handleClear}
+                className="mt-5 rounded-[30px] border-2 border-[rgba(167,167,167,0.25)] bg-[rgba(154,154,154,0.16)] px-5 py-2 text-[12px] uppercase tracking-[1px] text-white transition hover:bg-[#444444] cursor-pointer"
+              >
+                Torna alla Playlist Curata
+              </button>
+            </div>
+          ) : (
+            <div className="columns-1 gap-[20px] xl:gap-[25px] sm:columns-2 lg:columns-3 xl:columns-4 2xl:columns-5">
+              {artworks.map((art) => (
+                <article
+                  key={art.id}
+                  className="group mb-[25px] break-inside-avoid"
+                >
+                  <Link
+                    href={`/artwork/${art.source}/${art.sourceId}`}
+                    className="block"
+                  >
+                    <div className="relative overflow-hidden rounded-[4px] bg-[#0B0B0B] shadow-[0_0_0_1px_#000]">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`/api/image-proxy?url=${encodeURIComponent(
+                          art.thumbnailUrl || art.imageUrl
+                        )}`}
+                        alt={art.title}
+                        loading="lazy"
+                        className="block h-auto w-full rounded-[4px] object-cover"
+                      />
 
-            {/* Infinite scroll sentinel */}
-            <div
-              ref={sentinelRef}
-              className="flex h-24 items-center justify-center"
-            >
-              {loadingMore && (
-                <div className="flex items-center gap-2 text-xs text-[#5f6368]">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Caricamento altre opere...</span>
-                </div>
+                      {/* Circular hover audio action icon (Agatha .album-share behavior) */}
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-[10px] top-[10px] z-[9] flex h-[32px] w-[32px] items-center justify-center rounded-full bg-black/45 text-[#EEEEEE] opacity-100 scale-100 transition-all duration-200 md:opacity-0 md:scale-80 md:group-hover:opacity-100 md:group-hover:scale-100 hover:bg-black/75"
+                      >
+                        <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                      </span>
+                    </div>
+
+                    {/* Caption Outside (.caption-outside centered uppercase) */}
+                    <div className="pt-[14px] text-center">
+                      <h2 className="truncate text-[14px] font-medium uppercase tracking-[1px] text-[#CECECE] transition-colors duration-200 group-hover:text-white">
+                        {art.title}
+                      </h2>
+                      <p className="mt-[4px] truncate text-[11px] font-normal uppercase tracking-[0.8px] text-[#999999]">
+                        {art.artist}
+                        {art.date ? ` · ${art.date}` : ""}
+                      </p>
+                    </div>
+                  </Link>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {/* Infinite Scroll Sentinel / Info Bar */}
+          <div
+            ref={sentinelRef}
+            className="mt-[40px] flex flex-col items-center justify-between gap-3 border-t border-white/[0.06] pt-6 text-[11px] uppercase tracking-[1.2px] text-[#777777] sm:flex-row"
+          >
+            <div className="inline-flex items-center gap-2">
+              <Music2 className="h-3.5 w-3.5 text-[#987F28]" />
+              <span>HANS v2 · Electronic Synesthesia Engine</span>
+            </div>
+            <div>
+              {loadingMore ? (
+                <span className="inline-flex items-center gap-2 text-[#CECECE]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Caricamento opere...
+                </span>
+              ) : (
+                <span>
+                  {artworks.length}{" "}
+                  {artworks.length === 1 ? "Opera" : "Opere"} nella vista corrente
+                </span>
               )}
             </div>
-          </>
-        )}
+          </div>
+        </div>
       </main>
+
+      {/* Agatha Dark Footer (#0B0B0B) */}
+      <footer className="border-t border-white/[0.04] bg-[#0B0B0B] px-5 py-[18px] lg:px-[40px]">
+        <div className="mx-auto flex max-w-[1920px] flex-col items-center justify-between gap-2 text-[11px] font-normal uppercase tracking-[1.2px] text-[#999999] sm:flex-row">
+          <span>TSOA — The Sound of Art · Open Access Collections</span>
+          <span className="text-[#777777]">
+            OKLab · Waveform IRE/Chroma · Web Audio DSP
+          </span>
+        </div>
+      </footer>
+
+      {/* Circular Scroll-to-Top Button (Agatha .scrolltotop) */}
+      {showScrollTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Torna in alto"
+          className="fixed bottom-[18px] right-[15px] z-40 flex h-[30px] w-[30px] items-center justify-center rounded-full border-2 border-[#999999] bg-[#0B0B0B]/80 text-[#999999] transition hover:border-white hover:text-white cursor-pointer"
+        >
+          <ArrowUp className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
-  );
-}
-
-function ArtworkTile({ artwork }: { artwork: ArtworkSummary }) {
-  const [src, setSrc] = useState(artwork.thumbnailUrl);
-  const [hidden, setHidden] = useState(false);
-
-  if (hidden) return null;
-
-  return (
-    <Link
-      href={`/artwork/${artwork.source}/${artwork.sourceId}`}
-      className="group relative mb-5 block break-inside-avoid overflow-hidden rounded-sm bg-[#f1f3f4] sm:mb-6"
-      style={{ aspectRatio: artwork.aspectRatio }}
-    >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={src}
-        alt={`${artwork.title} — ${artwork.artist}`}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onError={() => {
-          const proxied = `/api/image-proxy?url=${encodeURIComponent(artwork.thumbnailUrl)}`;
-          if (src !== proxied) {
-            setSrc(proxied);
-          } else {
-            setHidden(true);
-          }
-        }}
-        className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
-      />
-
-      {/* Google Arts & Culture style hover darken + Title & Artist */}
-      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/80 via-black/30 to-transparent p-5 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
-        <p className="line-clamp-2 text-base font-medium leading-snug text-white">
-          {artwork.title}
-        </p>
-        <p className="mt-1 line-clamp-1 text-xs text-zinc-200">
-          {artwork.artist}
-        </p>
-        <span className="mt-2 text-[10px] tracking-wide text-zinc-300/80 uppercase">
-          {artwork.museum}
-        </span>
-      </div>
-    </Link>
   );
 }

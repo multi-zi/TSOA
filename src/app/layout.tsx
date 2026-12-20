@@ -1,22 +1,18 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Roboto_Mono } from "next/font/google";
 import "./globals.css";
 import { AudioOnboardingProvider } from "@/components/AudioOnboardingModal";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const robotoMono = Roboto_Mono({
+  variable: "--font-roboto-mono",
   subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: ["100", "300", "400", "500", "700"],
 });
 
 export const metadata: Metadata = {
-  title: "TSOA — Art & Synesthesia | Da Immagine a Spartito Musicale",
+  title: "TSOA — The Sound of Art | Quadri in Musica",
   description:
-    "Esplora capolavori in pubblico dominio e ascolta la musica generata dai loro colori.",
+    "Esplora capolavori in pubblico dominio o carica le tue opere per ascoltarle trasformate in musica elettronica generativa.",
 };
 
 export default function RootLayout({
@@ -27,9 +23,9 @@ export default function RootLayout({
   return (
     <html
       lang="it"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${robotoMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-full bg-white text-[#202124] font-sans selection:bg-blue-500/20">
+      <body className="min-h-full bg-[#131313] text-[#999999] font-mono selection:bg-[#987F28]/35 selection:text-white">
         <AudioOnboardingProvider>{children}</AudioOnboardingProvider>
       </body>
     </html>

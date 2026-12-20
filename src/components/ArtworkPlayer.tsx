@@ -66,6 +66,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const mixParam = searchParams.get("mix");
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const seekRef = useRef<HTMLInputElement | null>(null);
@@ -90,6 +91,14 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
   const [useFallbackThumb, setUseFallbackThumb] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [imgNaturalSize, setImgNaturalSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
 
   const isLocalImage =
     artwork.source === "upload" ||
@@ -163,6 +172,48 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     };
   }, []);
 
+  // Measure the 65% stage box to scale the painting maximally with exact aspect ratio
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
+      setStageSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h }
+      );
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const fittedBox = useMemo(() => {
+    if (
+      !imgNaturalSize ||
+      imgNaturalSize.width <= 0 ||
+      imgNaturalSize.height <= 0 ||
+      stageSize.width <= 0 ||
+      stageSize.height <= 0
+    ) {
+      return null;
+    }
+    const stageRatio = stageSize.width / stageSize.height;
+    const imgRatio = imgNaturalSize.width / imgNaturalSize.height;
+    if (imgRatio > stageRatio) {
+      const width = stageSize.width;
+      const height = Math.max(1, Math.floor(width / imgRatio));
+      return { width, height };
+    }
+    const height = stageSize.height;
+    const width = Math.max(1, Math.floor(height * imgRatio));
+    return { width, height };
+  }, [imgNaturalSize, stageSize]);
+
   useEffect(() => {
     audioEngine.applyMixState(mix);
   }, [mix]);
@@ -209,6 +260,10 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
     const img = imgRef.current;
     if (!img) return;
     try {
+      setImgNaturalSize({
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+      });
       const extracted = extractImageGrid(img, hansContext);
       setGrid(extracted);
       if (!mixParam) {
@@ -443,7 +498,7 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
 
   useEffect(() => {
     drawOverlay();
-  }, [drawOverlay, previewChannel, isPlaying]);
+  }, [drawOverlay, previewChannel, isPlaying, fittedBox]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -511,9 +566,9 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         </div>
       </header>
 
-      <main className="relative flex h-full w-full items-center justify-center p-2 sm:p-6">
+      <main className="relative h-full w-full px-3 pt-16 pb-[84px] sm:px-4">
         {!imageReady && !imageError && (
-          <div className="flex flex-col items-center gap-3 text-zinc-400">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin" />
             <span className="text-xs tracking-wide">
               HANS sta leggendo l&apos;opera e le Waveform...
@@ -522,60 +577,82 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
         )}
 
         {imageError && (
-          <div className="rounded-2xl bg-black/70 px-6 py-5 text-center text-sm text-zinc-300 backdrop-blur-md">
-            Impossibile caricare l&apos;immagine.
-            <div className="mt-3">
-              <Link
-                href="/"
-                className="inline-block rounded-full bg-white px-4 py-1.5 text-xs font-medium text-zinc-900"
-              >
-                Torna alla Playlist
-              </Link>
+          <div className="absolute inset-0 z-10 flex items-center justify-center p-4">
+            <div className="rounded-2xl bg-black/70 px-6 py-5 text-center text-sm text-zinc-300 backdrop-blur-md">
+              Impossibile caricare l&apos;immagine.
+              <div className="mt-3">
+                <Link
+                  href="/"
+                  className="inline-block rounded-full bg-white px-4 py-1.5 text-xs font-medium text-zinc-900"
+                >
+                  Torna alla Playlist
+                </Link>
+              </div>
             </div>
           </div>
         )}
 
         <div
-          className={`flex max-h-full max-w-full flex-col items-center justify-center gap-4 lg:flex-row ${
-            imageReady ? "flex" : "hidden"
+          className={`grid h-full w-full grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-4 lg:grid-cols-[minmax(0,65fr)_minmax(0,35fr)] lg:grid-rows-1 ${
+            imageReady ? "visible opacity-100" : "invisible pointer-events-none opacity-0"
           }`}
         >
-          <div className="relative flex max-h-full max-w-full items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              ref={imgRef}
-              src={proxiedUrl}
-              alt={artwork.title}
-              crossOrigin="anonymous"
-              onLoad={handleImageLoad}
-              onError={() => {
-                if (!useFallbackThumb && artwork.thumbnailUrl && artwork.thumbnailUrl !== artwork.imageUrl) {
-                  setUseFallbackThumb(true);
-                } else {
-                  setImageError(true);
-                }
-              }}
-              className="max-h-[calc(100dvh-280px)] max-w-[calc(100vw-24px)] object-contain shadow-[0_30px_90px_rgba(0,0,0,0.9)] lg:max-h-[calc(100dvh-115px)] lg:max-w-[calc(100vw-460px)]"
-            />
-            <canvas
-              ref={overlayRef}
-              width={800}
-              height={540}
-              onPointerDown={handleCanvasInteract}
-              className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
-            />
+          {/* 65% Stage: painting scales to fill maximum area while keeping exact aspect ratio */}
+          <div
+            ref={stageRef}
+            className="relative flex h-full w-full min-h-0 min-w-0 items-center justify-center overflow-hidden"
+          >
+            <div
+              className="relative shrink-0"
+              style={
+                fittedBox
+                  ? { width: `${fittedBox.width}px`, height: `${fittedBox.height}px` }
+                  : { maxWidth: "100%", maxHeight: "100%" }
+              }
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                ref={imgRef}
+                src={proxiedUrl}
+                alt={artwork.title}
+                crossOrigin="anonymous"
+                onLoad={handleImageLoad}
+                onError={() => {
+                  if (
+                    !useFallbackThumb &&
+                    artwork.thumbnailUrl &&
+                    artwork.thumbnailUrl !== artwork.imageUrl
+                  ) {
+                    setUseFallbackThumb(true);
+                  } else {
+                    setImageError(true);
+                  }
+                }}
+                className="block h-full w-full object-contain shadow-[0_24px_80px_rgba(0,0,0,0.88)]"
+              />
+              <canvas
+                ref={overlayRef}
+                width={800}
+                height={540}
+                onPointerDown={handleCanvasInteract}
+                className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
+              />
+            </div>
           </div>
 
+          {/* 35% Side Panel: HANS Vibe + Luma Color Waveform + Live Spectrogram */}
           {grid && (
-            <aside className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-white/10 bg-[#0b0b0f]/90 p-3 shadow-2xl backdrop-blur-md lg:w-[340px] xl:w-[380px]">
+            <aside className="flex max-h-[34dvh] w-full min-w-0 flex-col gap-3.5 self-center overflow-y-auto rounded-xl border border-white/10 bg-[#0b0b0f]/90 p-3.5 shadow-2xl backdrop-blur-md lg:max-h-full">
               {hansContext && (
-                <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 text-[11px]">
-                  <div className="flex items-center justify-between text-amber-400">
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider">
-                      <Sparkles className="h-3 w-3" />
-                      HANS · Vibe {VIBE_LABELS[hansContext.vibe]}
+                <div className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-amber-400">
+                    <span className="inline-flex items-center gap-1.5 truncate font-mono text-[10px] uppercase tracking-wider">
+                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        HANS · Vibe {VIBE_LABELS[hansContext.vibe]}
+                      </span>
                     </span>
-                    <span className="font-mono text-[9px] text-zinc-500">
+                    <span className="shrink-0 font-mono text-[9px] text-zinc-500">
                       {hansContext.source === "gemini-search"
                         ? "Google Search"
                         : hansContext.source === "gemini-vision"
@@ -583,22 +660,22 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
                         : "Visiva"}
                     </span>
                   </div>
-                  <p className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-zinc-300">
+                  <p className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-zinc-300">
                     {hansContext.summary}
                   </p>
                 </div>
               )}
 
               <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
-                  <span className="font-mono uppercase tracking-wider text-zinc-300">
-                    Waveform Luma (IRE)
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-400">
+                  <span className="truncate font-mono uppercase tracking-wider text-zinc-300">
+                    Waveform
                   </span>
-                  <span className="font-mono text-[10px] text-zinc-500">
-                    0–100%
+                  <span className="shrink-0 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-zinc-100">
+                    Luma Color
                   </span>
                 </div>
-                <div className="h-[115px] w-full lg:h-[155px]">
+                <div className="h-[100px] w-full lg:h-[185px]">
                   <WaveformMonitor
                     source={grid}
                     mode="luma-color"
@@ -611,15 +688,15 @@ export function ArtworkPlayer({ artwork }: { artwork: ArtworkSummary }) {
               </div>
 
               <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-zinc-400">
-                  <span className="font-mono uppercase tracking-wider text-zinc-300">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-400">
+                  <span className="truncate font-mono uppercase tracking-wider text-zinc-300">
                     Spettrogramma Live
                   </span>
-                  <span className="font-mono text-[10px] text-zinc-500">
+                  <span className="shrink-0 font-mono text-[10px] text-zinc-500">
                     40Hz–16k
                   </span>
                 </div>
-                <div className="h-[95px] w-full lg:h-[125px]">
+                <div className="h-[84px] w-full lg:h-[145px]">
                   <SpectrogramCanvas
                     fillFrequencyData={(buf) => audioEngine.fillFrequencyData(buf)}
                     sampleRate={audioEngine.getSampleRate()}

@@ -681,11 +681,13 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
   const scaleIntervals = SCALES[activeScale];
   const chapters = detectVisualChapters(grid, root, activeScale);
 
-  // Smooth Ableton-style automation curves derived from the painting's Waveform (tighter radius for 384-768 cols)
+  // Smooth Ableton-style automation curves: Luma IRE (drums/bass) + OKLab Chroma (4 color synths)
   const smoothHigh = smoothCurve(grid.waveformCols.map((w) => w.highIreEnergy), 2);
   const smoothLow = smoothCurve(grid.waveformCols.map((w) => w.lowIreEnergy), 2);
   const smoothMid = smoothCurve(grid.waveformCols.map((w) => w.midIreEnergy), 2);
   const smoothSpread = smoothCurve(grid.waveformCols.map((w) => w.ireSpread), 2);
+  const smoothChroma = smoothCurve(grid.waveformCols.map((w) => w.chromaMean), 2);
+  const smoothChromaPeak = smoothCurve(grid.waveformCols.map((w) => w.chromaPeak), 2);
 
   // Per-column Macro-Color presence curves (Red/Warm, Yellow/Gold, Green, Blue/Cyan/Violet)
   const rawRed = new Array<number>(grid.cols).fill(0);
@@ -809,13 +811,17 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         highIreEnergy: 0.2,
         ireSpread: 0.4,
         transient: 0,
+        chromaMean: 0.3,
+        chromaPeak: 0.5,
       };
 
-      // Smooth Ableton automation lanes at this exact horizontal position
+      // Smooth Ableton automation lanes: Luma IRE (drums/bass) + OKLab Chroma (4 color synths)
       const laneLow = smoothLow[colX] ?? wf.lowIreEnergy;
       const laneMid = smoothMid[colX] ?? wf.midIreEnergy;
       const laneHigh = smoothHigh[colX] ?? wf.highIreEnergy;
       const laneSpread = smoothSpread[colX] ?? wf.ireSpread;
+      const laneChroma = smoothChroma[colX] ?? wf.chromaMean;
+      const laneChromaPeak = smoothChromaPeak[colX] ?? wf.chromaPeak;
 
       const cRed = smoothRed[colX] ?? 0;
       const cYellow = smoothYellow[colX] ?? 0;
@@ -823,7 +829,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
       const cBlue = smoothBlue[colX] ?? 0;
       const colorY = colColorY[colX];
 
-      // Reds boost drive & saturation; Yellows & positive warmthBias brighten filter opening
+      // Luma IRE + transients drive bass/drums; OKLab Chroma opens the 4 color synths
       const vibeDriveShift =
         grid.vibe === "turbulent" || grid.vibe === "dramatic"
           ? 0.12
@@ -837,7 +843,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
           grid.energyScore * 0.58 +
             laneSpread * 0.22 +
             wf.transient * 0.22 +
-            cRed * 0.26 +
+            cRed * 0.24 +
             vibeDriveShift
         )
       );
@@ -845,12 +851,13 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         1,
         Math.max(
           0.08,
-          laneHigh * 0.55 +
-            laneMid * 0.25 +
-            cYellow * 0.42 +
-            cGreen * 0.18 +
+          laneChroma * 0.48 +
+            laneChromaPeak * 0.22 +
+            laneHigh * 0.24 +
+            cYellow * 0.28 +
+            cGreen * 0.14 +
             grid.warmthBias * 0.14 +
-            (isChapterEnd ? (s / 16) * 0.3 : 0)
+            (isChapterEnd ? (s / 16) * 0.28 : 0)
         )
       );
       const drumIntensity = Math.min(
@@ -993,7 +1000,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
             midiToNote(60 + fifthSemi + (fifthSemi < barRoot ? 12 : 0)),
             midiToNote(60 + seventhSemi + (seventhSemi < barRoot ? 12 : 0)),
           ];
-          const vel = Math.min(0.84, 0.38 + cBlue * 0.45 + arpFilterOpen * 0.22);
+          const vel = Math.min(0.86, 0.32 + cBlue * 0.4 + laneChroma * 0.28 + arpFilterOpen * 0.16);
           events.push({
             layer: "lead",
             notes: dubNotes,
@@ -1028,8 +1035,8 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
           const octaveBoost = arpFilterOpen > 0.68 && s % 8 === 6 ? 12 : 0;
           const noteMidi = Math.min(86, arpPalette[arpIdx % arpPalette.length] + octaveBoost);
           const vel = Math.min(
-            0.86,
-            0.34 + cGreen * 0.42 + arpFilterOpen * 0.28 + (s % 4 === 0 ? 0.08 : 0)
+            0.88,
+            0.28 + cGreen * 0.38 + laneChroma * 0.28 + arpFilterOpen * 0.2 + (s % 4 === 0 ? 0.08 : 0)
           );
           events.push({
             layer: "lead",
@@ -1066,7 +1073,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
         if (yellowHit) {
           const bellIdx = (Math.floor(globalStep / 3) + chapter.arpSeed) % arpPalette.length;
           const bellMidi = Math.min(92, arpPalette[bellIdx] + 12);
-          const vel = Math.min(0.84, 0.34 + cYellow * 0.52 + laneHigh * 0.24);
+          const vel = Math.min(0.86, 0.28 + cYellow * 0.45 + laneChromaPeak * 0.3);
           events.push({
             layer: "fx",
             note: midiToNote(bellMidi),
@@ -1098,7 +1105,7 @@ export function compileScore(grid: PixelGrid, mix: MixState): CompiledScore {
             (cRed >= 0.28 && s % 2 === 0));
         if (redHit) {
           const redMidi = arpPalette[(b + Math.floor(s / 4)) % 3];
-          const vel = Math.min(0.86, 0.36 + cRed * 0.48 + localDrive * 0.22);
+          const vel = Math.min(0.88, 0.3 + cRed * 0.42 + laneChroma * 0.26 + localDrive * 0.18);
           events.push({
             layer: "lead",
             note: midiToNote(redMidi),

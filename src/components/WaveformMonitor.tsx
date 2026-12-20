@@ -83,31 +83,40 @@ export function WaveformMonitor({
       ctx.fillRect(0, 0, width, height);
     }
 
-    // Graticule (0, 25, 50, 75, 100 IRE)
+    // Graticule (0, 25, 50, 75, 100 IRE or center line for audio-wave)
     if (showGraticule) {
       ctx.lineWidth = 1;
-      ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.textBaseline = "middle";
-      for (const ire of IRE_LEVELS) {
-        const y = Math.round(height - 1 - (ire / 100) * (height - 2)) + 0.5;
-        ctx.strokeStyle =
-          ire === 0 || ire === 100
-            ? "rgba(255,255,255,0.14)"
-            : "rgba(255,255,255,0.07)";
+      if (mode === "audio-wave") {
+        const cy = Math.round(height * 0.5) + 0.5;
+        ctx.strokeStyle = "rgba(255,255,255,0.12)";
         ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
+        ctx.moveTo(0, cy);
+        ctx.lineTo(width, cy);
         ctx.stroke();
+      } else {
+        ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textBaseline = "middle";
+        for (const ire of IRE_LEVELS) {
+          const y = Math.round(height - 1 - (ire / 100) * (height - 2)) + 0.5;
+          ctx.strokeStyle =
+            ire === 0 || ire === 100
+              ? "rgba(255,255,255,0.14)"
+              : "rgba(255,255,255,0.07)";
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
 
-        if (ire > 0 && ire < 100) {
-          ctx.fillStyle = "rgba(255,255,255,0.32)";
-          ctx.fillText(`${ire}`, 4, y - 6);
+          if (ire > 0 && ire < 100) {
+            ctx.fillStyle = "rgba(255,255,255,0.32)";
+            ctx.fillText(mode === "chroma" ? `${ire}%` : `${ire}`, 4, y - 6);
+          }
         }
       }
     }
 
-    // Adaptive thresholds (p25Lightness / p75Lightness)
-    if (typeof p25Lightness === "number") {
+    // Adaptive thresholds (only relevant for Luma / RGB / HSL views)
+    if (mode !== "audio-wave" && mode !== "chroma" && typeof p25Lightness === "number") {
       const y25 =
         Math.round(
           height - 1 - (Math.min(100, Math.max(0, p25Lightness)) / 100) * (height - 2)
@@ -120,7 +129,7 @@ export function WaveformMonitor({
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (typeof p75Lightness === "number") {
+    if (mode !== "audio-wave" && mode !== "chroma" && typeof p75Lightness === "number") {
       const y75 =
         Math.round(
           height - 1 - (Math.min(100, Math.max(0, p75Lightness)) / 100) * (height - 2)

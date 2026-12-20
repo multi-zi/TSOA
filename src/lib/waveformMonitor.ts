@@ -1,7 +1,10 @@
 import type { PixelGrid } from "./hans";
+import { rgbToOklab } from "./pigmentClassifier";
 
 export type WaveformMode =
   | "luma-color"
+  | "chroma"
+  | "audio-wave"
   | "rgb-overlay"
   | "rgb-parade"
   | "luma"
@@ -14,6 +17,8 @@ export interface WaveformColumnStats {
   highIreEnergy: number; // 0..1 (70..100 IRE)
   ireSpread: number; // 0..1 vertical trace span
   transient: number; // 0..1 delta vs previous column
+  chromaMean: number; // 0..1 normalized OKLab chroma across column
+  chromaPeak: number; // 0..1 peak OKLab chroma in column
 }
 
 export type WaveformSource =
@@ -132,8 +137,101 @@ export function computeWaveformData(
 
   const planeSize = w * h;
   const isMultiChannel = mode === "rgb-overlay" || mode === "rgb-parade";
-  const isLumaColor = mode === "luma-color";
-  const neededFloats = isLumaColor ? planeSize * 4 : planeSize * 3;
+  const isColorAccum = mode === "luma-color" || mode === "chroma";
+  const isAudioWave = mode === "audio-wave";
+
+  if (isAudioWave) {
+    // Symmetrical SoundCloud / Ableton mirrored energy waveform colored by each column's dominant pigment
+    const imgData =
+      options.scratchImageData &&
+      options.scratchImageData.width === w &&
+      options.scratchImageData.height === h
+        ? options.scratchImageData
+        : new ImageData(w, h);
+    const out = imgData.data;
+    out.fill(0);
+
+    const srcW = src.width;
+    const srcH = src.height;
+    const pixels = src.data;
+    const yStep = lightMode && srcH > 128 ? 2 : 1;
+    const midY = (h - 1) * 0.5;
+    let prevIre = -1;
+
+    for (let tx = 0; tx < w; tx++) {
+      const sx = Math.min(srcW - 1, Math.floor((tx / Math.max(1, w - 1)) * (srcW - 1)));
+      let minIre = 1;
+      let maxIre = 0;
+      let sumIre = 0;
+      let sumChroma = 0;
+      let wR = 0;
+      let wG = 0;
+      let wB = 0;
+      let wTot = 0;
+      let n = 0;
+
+      for (let sy = 0; sy < srcH; sy += yStep) {
+        const idx = (sy * srcW + sx) * 4;
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        const ire = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        const lab = rgbToOklab(r, g, b);
+        const c = Math.sqrt(lab.a * lab.a + lab.b * lab.b);
+        sumIre += ire;
+        sumChroma += c;
+        if (ire < minIre) minIre = ire;
+        if (ire > maxIre) maxIre = ire;
+        const weight = 0.25 + c * 8;
+        wR += r * weight;
+        wG += g * weight;
+        wB += b * weight;
+        wTot += weight;
+        n++;
+      }
+
+      const meanIre = sumIre / Math.max(1, n);
+      const meanChroma = Math.min(1, (sumChroma / Math.max(1, n)) / 0.16);
+      const spread = Math.max(0, maxIre - minIre);
+      const delta = prevIre < 0 ? 0 : Math.abs(meanIre - prevIre) * 3.5;
+      prevIre = meanIre;
+
+      // Subtle bar gap every 3px for crisp Ableton/SoundCloud aesthetic
+      const isBarGap = w >= 120 && tx % 3 === 2;
+      const amp = Math.min(
+        0.95,
+        Math.max(0.08, spread * 0.48 + meanChroma * 0.36 + delta * 0.35)
+      );
+      const halfBar = amp * midY;
+
+      const avgR = wTot > 0 ? wR / wTot : 200;
+      const avgG = wTot > 0 ? wG / wTot : 200;
+      const avgB = wTot > 0 ? wB / wTot : 200;
+      const boost = 1.25;
+      const cr = Math.min(255, Math.round(avgR * boost));
+      const cg = Math.min(255, Math.round(avgG * boost));
+      const cb = Math.min(255, Math.round(avgB * boost));
+
+      if (!isBarGap) {
+        const yTop = Math.max(0, Math.floor(midY - halfBar));
+        const yBot = Math.min(h - 1, Math.ceil(midY + halfBar));
+        for (let ty = yTop; ty <= yBot; ty++) {
+          const distNorm = Math.abs(ty - midY) / Math.max(1, halfBar);
+          const alpha = Math.round((1 - distNorm * 0.35) * 235);
+          const coreBoost = distNorm < 0.28 ? 1.15 : 1;
+          const o = (ty * w + tx) * 4;
+          out[o] = Math.min(255, Math.round(cr * coreBoost));
+          out[o + 1] = Math.min(255, Math.round(cg * coreBoost));
+          out[o + 2] = Math.min(255, Math.round(cb * coreBoost));
+          out[o + 3] = alpha;
+        }
+      }
+    }
+
+    return { width: w, height: h, mode, imageData: imgData, maxDensity: 1 };
+  }
+
+  const neededFloats = isColorAccum ? planeSize * 4 : planeSize * 3;
   const density =
     options.scratchDensity && options.scratchDensity.length >= neededFloats
       ? options.scratchDensity
@@ -157,10 +255,20 @@ export function computeWaveformData(
 
       const xNorm = sx / Math.max(1, srcW - 1);
 
-      if (isLumaColor) {
+      if (mode === "luma-color") {
         const tx = Math.min(w - 1, Math.floor(xNorm * (w - 1)));
         const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         const ty = h - 1 - Math.min(h - 1, Math.round((luma / 255) * (h - 1)));
+        const cell = ty * w + tx;
+        density[cell] += 1;
+        density[planeSize + cell] += r;
+        density[planeSize * 2 + cell] += g;
+        density[planeSize * 3 + cell] += b;
+      } else if (mode === "chroma") {
+        const tx = Math.min(w - 1, Math.floor(xNorm * (w - 1)));
+        const lab = rgbToOklab(r, g, b);
+        const chromaNorm = Math.min(1, Math.sqrt(lab.a * lab.a + lab.b * lab.b) / 0.28);
+        const ty = h - 1 - Math.min(h - 1, Math.round(chromaNorm * (h - 1)));
         const cell = ty * w + tx;
         density[cell] += 1;
         density[planeSize + cell] += r;
@@ -204,7 +312,7 @@ export function computeWaveformData(
 
   // Find max density for logarithmic normalization
   let maxDensity = 1;
-  const checkLimit = isLumaColor ? planeSize : isMultiChannel ? neededFloats : planeSize;
+  const checkLimit = isColorAccum ? planeSize : isMultiChannel ? neededFloats : planeSize;
   for (let i = 0; i < checkLimit; i++) {
     if (density[i] > maxDensity) maxDensity = density[i];
   }
@@ -221,7 +329,7 @@ export function computeWaveformData(
 
   for (let i = 0; i < planeSize; i++) {
     const o = i * 4;
-    if (isLumaColor) {
+    if (isColorAccum) {
       const cnt = density[i];
       if (cnt <= 0) {
         out[o] = 0;
@@ -295,13 +403,19 @@ export function computeWaveformColumnStats(
     let mid = 0;
     let high = 0;
     let sumIre = 0;
+    let sumChroma = 0;
+    let maxChroma = 0;
     let minIre = 1;
     let maxIre = 0;
 
     for (let y = 0; y < rows; y++) {
       const px = pixels[y * cols + x];
       const ire = (0.2126 * px.r + 0.7152 * px.g + 0.0722 * px.b) / 255;
+      const lab = rgbToOklab(px.r, px.g, px.b);
+      const c = Math.sqrt(lab.a * lab.a + lab.b * lab.b);
       sumIre += ire;
+      sumChroma += c;
+      if (c > maxChroma) maxChroma = c;
       if (ire < minIre) minIre = ire;
       if (ire > maxIre) maxIre = ire;
       if (ire < 0.25) low++;
@@ -311,6 +425,8 @@ export function computeWaveformColumnStats(
 
     const n = Math.max(1, rows);
     const meanIre = sumIre / n;
+    const chromaMean = Math.min(1, (sumChroma / n) / 0.18);
+    const chromaPeak = Math.min(1, maxChroma / 0.28);
     const lowIreEnergy = low / n;
     const midIreEnergy = mid / n;
     const highIreEnergy = high / n;
@@ -336,6 +452,8 @@ export function computeWaveformColumnStats(
       highIreEnergy,
       ireSpread,
       transient,
+      chromaMean,
+      chromaPeak,
     };
   }
 
